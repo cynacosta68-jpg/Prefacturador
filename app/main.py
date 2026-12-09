@@ -1,6 +1,7 @@
 """API + interfaz. Un solo servicio (una sola réplica: el bot corre en un hilo)."""
 import hashlib
 import io
+import json
 import os
 import re
 import threading
@@ -1174,7 +1175,7 @@ def template_deshacer(tid: int, u=Auth):
 # ───────────────────────── presentaciones ─────────────────────────
 
 @app.post("/api/presentaciones/{os}")
-async def presentacion(os: str, periodo: str = Form(...), factura: str = Form(""),
+async def presentacion(os: str, periodo: str = Form(...), factura: str = Form(""), tipo: str = Form(""),
                        archivo: UploadFile = File(...), validado: UploadFile | None = File(None), u=Auth):
     os_key = _os(os)
     periodo = logic.validar_periodo(periodo)
@@ -1186,6 +1187,9 @@ async def presentacion(os: str, periodo: str = Form(...), factura: str = Form(""
     elif os_key == "SANCOR":
         salida, info = logic.convertir_sancor(datos, nombre, factura)
         archivo_out = f"PrestacionesExport_SANCOR_{periodo}.xlsx"
+    elif os_key == "SWISS" and tipo == "manual":      # prestaciones manuales: sin coseguro, suma todos los conceptos
+        salida, info = logic.convertir_swiss_manual(datos, nombre, factura)
+        archivo_out = f"PrestacionesExport_SWISS_manuales_{periodo}.xlsx"
     elif os_key == "SWISS":
         val = await _leer(validado) if validado is not None and validado.filename else None
         salida, info = logic.convertir_swiss(datos, nombre, factura, val)
@@ -1193,6 +1197,7 @@ async def presentacion(os: str, periodo: str = Form(...), factura: str = Form(""
     else:
         raise HTTPException(400, "AVALIAN no requiere conversión.")
     A(u, "presentacion.convertir", os_key, "presentacion", periodo, archivo=nombre, salida=archivo_out,
+      **({"tipo": "prestaciones manuales", "conceptos": info["conceptos"]} if "conceptos" in info else {}),
       factura=factura, filas=info["filas"], cuentas_sin_mp=info["sin_mp"],
       **{k: info[k] for k in ("coseguro_total", "coseguro_filas", "sin_cruce", "coseguro_excedido", "honorarios", "total", "con_iva", "iva_total", "gravado", "exento", "facturado") if k in info})
     return _descarga(salida, archivo_out, {"X-Filas": str(info["filas"]),
@@ -1202,6 +1207,7 @@ async def presentacion(os: str, periodo: str = Form(...), factura: str = Form(""
                                            "X-Sin-Esp-N": str(len(info.get("sin_especialidad", []))),
                                            "X-Honorarios": str(info.get("honorarios", "")), "X-Total": str(info.get("total", "")),
                                            "X-Con-Iva": str(info.get("con_iva", "")), "X-Iva-Total": str(info.get("iva_total", "")),
+                                           "X-Conceptos": quote(json.dumps(info.get("conceptos", {}))),
                                            "X-Gravado": str(info.get("gravado", "")), "X-Exento": str(info.get("exento", "")),
                                            "X-Facturado": str(info.get("facturado", "")), "X-Excedidos-N": str(len(info.get("coseguro_excedido", []))),
                                            "X-Coseguro-Total": str(info.get("coseguro_total", "")),

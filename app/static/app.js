@@ -1133,7 +1133,7 @@ VISTAS.present = async () => {
     : swiss ? "Agrega al «PrestacionesExport» la matrícula (MP) y la columna Total: honorario menos coseguro, con IVA cuando corresponde."
     : "Agrega al «PrestacionesExport» la columna MP (matrícula del padrón) a continuación de Matricula.";
   $("#vista").innerHTML = `
-    <div class="tarjeta bloque"><h3>1 · Conversor ${NOMBRES[S.os]}</h3>
+    <div class="tarjeta bloque"><h3>1 · Conversor ${NOMBRES[S.os]}${swiss ? " para prestaciones validadas (con coseguro)" : ""}</h3>
       <div class="fila">
         <label>Archivo «PrestacionesExport»<input type="file" id="cArch" accept=".xlsx,.xls,.csv"></label>
         <label>Período (MMAAAA)<input id="cPer" value="${periodoPorDefecto()}" maxlength="6" size="8"></label>
@@ -1182,6 +1182,48 @@ VISTAS.present = async () => {
     b.disabled = false; b.textContent = "Iniciar conversor";
   };
   $("#cDesc").onclick = () => { if (!listo) return; descargarBlob(listo.blob, listo.nombre); if (link) window.open(link, "_blank", "noopener"); };
+  // ── SWISS MEDICAL: conversor para prestaciones manuales (sin coseguro; suma todos los conceptos)
+  if (swiss) {
+    $("#vista").insertAdjacentHTML("beforeend", `
+      <div class="tarjeta bloque"><h3>Conversor de Swiss para prestaciones manuales</h3>
+        <div class="fila">
+          <label>Archivo «PrestacionesExport» de las prestaciones manuales<input type="file" id="mArch" accept=".xlsx,.xls,.csv"></label>
+          <label>Período (MMAAAA)<input id="mPer" value="${periodoPorDefecto()}" maxlength="6" size="8"></label>
+          <label>N° de factura (opcional)<input id="mFac" placeholder="0088-00000376" size="16"></label>
+          <button class="btn primario" id="mIniciar">Iniciar conversor</button>
+          <button class="btn ok" id="mDesc" disabled>Descargar archivo convertido</button>
+        </div>
+        <p class="suave">Al archivo de facturación se le agregan dos columnas: MP (matrícula del padrón) al lado de Matricula, y Total a continuación de IVA. El Total suma Honorario + 1er ayudante + 2do ayudante + gasto + aparatología; si la columna IVA vale 1 se le agrega el 10,5 %, y si vale 0 queda la suma sola. Acá no se descuenta coseguro.</p>
+        <div id="mRes"></div>
+      </div>`);
+    let manual = null;
+    const nombres = { Honorario: "Honorarios", "1er_ayudante": "1er ayudante", "2do_ayudante": "2do ayudante", gasto: "Gastos", aparatologia: "Aparatología" };
+    $("#mIniciar").onclick = async () => {
+      const a = $("#mArch").files[0]; if (!a) return toast("Elegí el archivo PrestacionesExport", true);
+      const b = $("#mIniciar"); b.disabled = true; b.textContent = "Convirtiendo…";
+      try {
+        const fd = new FormData(); fd.append("periodo", $("#mPer").value); fd.append("factura", $("#mFac").value); fd.append("tipo", "manual"); fd.append("archivo", a);
+        const r = await api("/api/presentaciones/SWISS", { method: "POST", body: fd, crudo: true });
+        const nombre = decodeURIComponent((r.headers.get("Content-Disposition") || "").split("''")[1] || "convertido.xlsx");
+        manual = { blob: await r.blob(), nombre };
+        let conceptos = {}; try { conceptos = JSON.parse(decodeURIComponent(r.headers.get("X-Conceptos") || "{}")); } catch (e) { /* sin detalle */ }
+        const sinN = +r.headers.get("X-Sin-MP-N") || 0, sin = decodeURIComponent(r.headers.get("X-Sin-MP") || "");
+        $("#mRes").innerHTML = `<div class="aviso ok sinMargen" role="status">${ICO.ok}${miles(r.headers.get("X-Filas"))} filas convertidas → <b>${esc(nombre)}</b></div>
+          <dl class="detalleFila">
+            ${Object.entries(conceptos).map(([k, v]) => `<div><dt>${esc(nombres[k] || k)}</dt><dd>${pesos(v)}</dd></div>`).join("")}
+            <div><dt>Importe facturado (suma de los conceptos)</dt><dd>${pesos(r.headers.get("X-Facturado"))}</dd></div>
+            <div><dt>Importe gravado (${miles(r.headers.get("X-Con-Iva"))} filas con IVA 1)</dt><dd>${pesos(r.headers.get("X-Gravado"))}</dd></div>
+            <div><dt>Importe exento</dt><dd>${pesos(r.headers.get("X-Exento"))}</dd></div>
+            <div><dt>Importe IVA (10,5 % del gravado)</dt><dd>${pesos(r.headers.get("X-Iva-Total"))}</dd></div>
+            <div><dt>Importe final (suma de la columna Total)</dt><dd><b>${pesos(r.headers.get("X-Total"))}</b></dd></div>
+          </dl>
+          ${sinN ? `<div class="aviso">${sinN} cuenta(s) sin matrícula (MP) en el padrón: ${esc(sin)}${sinN > 60 ? "…" : ""}. Cargalas en Padrón y volvé a convertir.</div>` : ""}`;
+        $("#mDesc").disabled = false; $("#mDesc").textContent = `Descargar ${nombre}`;
+      } catch (err) { fallo(err); }
+      b.disabled = false; b.textContent = "Iniciar conversor";
+    };
+    $("#mDesc").onclick = () => { if (manual) descargarBlob(manual.blob, manual.nombre); };
+  }
 };
 
 /* ───────────── Administración: auditoría, copias y usuarios ───────────── */

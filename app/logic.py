@@ -1229,6 +1229,49 @@ def convertir_swiss(contenido, nombre, factura="", validado=None):
         "iva_total": round(gravado * (IVA_SWISS - 1), 2), "total": round(gravado * IVA_SWISS + exento, 2)}
 
 
+COLS_IMPORTE_MANUAL = ("Honorario", "1er_ayudante", "2do_ayudante", "gasto", "aparatologia")
+
+
+def convertir_swiss_manual(contenido, nombre, factura=""):
+    """PrestacionesExport de las prestaciones MANUALES de SWISS MEDICAL (las que no pasan por el validador):
+      · agrega la columna MP (matrícula del padrón) a continuación de Matricula;
+      · agrega la columna «Total» a continuación de IVA: Honorario + 1er ayudante + 2do ayudante + gasto +
+        aparatología, más el 10,5 % de esa suma cuando IVA vale 1. No se descuenta coseguro."""
+    df = _leer_export(contenido, nombre, factura)
+    padron = Padron("SWISS")
+    c_mat, c_cuit, c_iva = col(df, "Matricula", parcial=False), col(df, "cuit", parcial=False), col(df, "IVA", parcial=False)
+    cols = [c for c in (col(df, n, parcial=False) for n in COLS_IMPORTE_MANUAL) if c]
+    if not c_iva or not col(df, "Honorario", parcial=False):
+        raise ValueError("El PrestacionesExport debe tener las columnas Honorario e IVA.")
+
+    def mp(r):
+        p = padron.por_cuenta.get(txt(r[c_mat]).upper())
+        if not p and c_cuit:
+            p = padron.por_cuit.get(re.sub(r"\D", "", txt(r[c_cuit])))
+        return padron.mp(p)
+
+    mps = df.apply(mp, axis=1)
+    sumas = {c: 0.0 for c in cols}
+    totales, gravado, exento, con_iva = [], 0.0, 0.0, 0
+    for _, r in df.iterrows():
+        partes = {c: num(r[c]) for c in cols}
+        for c, v in partes.items():
+            sumas[c] += v
+        base = sum(partes.values())
+        lleva = int(num(r[c_iva]) or 0) == 1
+        con_iva += lleva
+        gravado, exento = gravado + (base if lleva else 0), exento + (0 if lleva else base)
+        totales.append(round(base * (IVA_SWISS if lleva else 1), 6))     # sin redondear a centavos por fila
+    df = _num_export(df)
+    df.insert(list(df.columns).index(c_iva) + 1, "Total", totales)
+    df.insert(list(df.columns).index(c_mat) + 1, "MP", mps)
+    sin = sorted({txt(v) for v in df.loc[df["MP"] == "", c_mat]})
+    return df_a_xlsx(df.fillna(""), "Prestaciones exportadas"), {
+        "filas": len(df), "sin_mp": sin, "con_iva": con_iva, "conceptos": {c: round(v, 2) for c, v in sumas.items()},
+        "gravado": round(gravado, 2), "exento": round(exento, 2), "facturado": round(gravado + exento, 2),
+        "iva_total": round(gravado * (IVA_SWISS - 1), 2), "total": round(gravado * IVA_SWISS + exento, 2)}
+
+
 def convertir_galeno(contenido, nombre, factura="", validado=None):
     """PrestacionesExport → PlanillaPrestaciones_Galeno (modelo del portal).
 

@@ -471,6 +471,10 @@ El Reporte de Liquidación de Swiss Medical no trae importes, así que la pre-fa
   liquidación, cruzada por número de transacción: se toma del reporte cargado en Pre-facturación o del que se
   suba en el momento. Informa honorarios, coseguros descontados, filas con IVA y total; avisa las transacciones
   sin cruce y las que tienen un coseguro mayor al honorario (su Total queda negativo).
+- **Presentaciones (SWISS) · prestaciones manuales**: segundo conversor, solo para SWISS, para el «PrestacionesExport»
+  de las prestaciones manuales. Agrega la columna **MP** al lado de Matricula y la columna **Total** a continuación
+  de IVA = Honorario + 1er ayudante + 2do ayudante + gasto + aparatología, más el 10,5 % de esa suma cuando IVA
+  vale 1. No descuenta coseguro. Muestra el total de cada concepto, el gravado, el exento, el IVA y el importe final.
 - **Templates**: un solo template con todas las líneas seleccionadas, sin dividir por cantidad de filas.
 - **Orden de las columnas**: en Pre-facturación, Facturación y Emitidas se puede arrastrar el encabezado de una columna
   hasta otro lugar; el orden queda guardado en ese navegador y «Restablecer columnas» vuelve al original.
