@@ -1144,7 +1144,7 @@ VISTAS.present = async () => {
       <p class="suave">Si el export trae varias obras sociales, indicá el N° de factura de ${NOMBRES[S.os]} para convertir solo esas filas.${galeno ? " El importe del anexo es el total menos el coseguro de cada transacción; los coseguros se toman del archivo validado cargado en Pre-facturación, o del que subas acá." : ""}${swiss ? " Al archivo de facturación se le agregan dos columnas: MP (matrícula del padrón) al lado de Matricula, y Total a continuación de IVA = (Honorarios − Coseguro) + IVA. El IVA es el 10,5 % de ese neto cuando la columna IVA vale 1; el coseguro se descuenta completo. El coseguro se busca por número de transacción en el archivo de Swiss: el que subas acá o, si no subís ninguno, el que ya esté cargado en Pre-facturación." : ""}</p>
       <div id="cRes"></div>
     </div>
-    <div class="tarjeta"><h3>${swiss ? "2 · Descargar el archivo de facturación modificado" : "2 · Descargar y presentar"}</h3>
+    <div class="tarjeta${swiss ? " bloque" : ""}"><h3>${swiss ? "2 · Descargar el archivo de facturación modificado" : "2 · Descargar y presentar"}</h3>
       <div class="fila"><button class="btn ok" id="cDesc" disabled>${galeno ? "Descargar Anexo de prestaciones" : "Descargar archivo convertido"}</button>
       ${link ? `<a class="enlace" href="${esc(link)}" target="_blank" rel="noopener noreferrer">${esc(link)}</a>` : ""}</div>
       ${link ? `<p class="suave">Al descargar se abre el portal de ${NOMBRES[S.os]} en otra pestaña.</p>` : ""}
