@@ -176,6 +176,14 @@ def conn():
             _conn.execute("ALTER TABLE lineas ADD COLUMN coseguro REAL")
             _conn.execute("UPDATE lineas SET coseguro=(SELECT SUM(c.copago) FROM coseguros c WHERE c.os=lineas.os AND c.nro=lineas.nro_transaccion "
                           "AND (c.cod=lineas.cod_practica OR (SELECT COUNT(*) FROM coseguros x WHERE x.os=c.os AND x.nro=c.nro)=1))")
+        if "clasif" not in cols:         # SANCOR: VALIDADA / VALIDADA MANUAL según si cambiaron los datos de origen
+            _conn.execute("ALTER TABLE lineas ADD COLUMN clasif TEXT")
+            _conn.execute("ALTER TABLE lineas ADD COLUMN cambios_txt TEXT")
+            _conn.execute("ALTER TABLE lineas ADD COLUMN origen_json TEXT")
+            _conn.execute("ALTER TABLE lineas ADD COLUMN alta_manual INTEGER DEFAULT 0")
+        cols = [r[1] for r in _conn.execute("PRAGMA table_info(templates)").fetchall()]
+        if "clasif" not in cols:
+            _conn.execute("ALTER TABLE templates ADD COLUMN clasif TEXT")
         cols = [r[1] for r in _conn.execute("PRAGMA table_info(entregas)").fetchall()]
         if "numero" not in cols:         # número de presentación y copias del mail
             _conn.execute("ALTER TABLE entregas ADD COLUMN numero TEXT")

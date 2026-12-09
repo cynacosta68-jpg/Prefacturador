@@ -808,6 +808,7 @@ def prefacturar(os_key, periodo, contenido, nombre, solo_nuevas=False, modo="evw
             nuevas)
         c.execute("INSERT INTO importaciones(os,hash,nombre,periodo,fecha,filas) VALUES (?,?,?,?,?,?)",
                   (os_key, huella, nombre, periodo, ahora, len(nuevas)))
+        tomar_origen(c, os_key)        # lo recién cruzado y valorizado es el dato de origen de cada línea
     res["insertadas"] = len(nuevas)
     res["en_prefacturacion"] = db.scalar("SELECT COUNT(*) FROM lineas WHERE os=? AND estado='prefact'", (os_key,))
     return res
@@ -892,11 +893,26 @@ def editar_linea(lid, cambios, autocompletar=False, ctx=None):
     with db.tx() as c:
         c.execute(f"UPDATE lineas SET {','.join(k + '=?' for k in campos)} WHERE id=?",
                   [nuevo[k] for k in campos] + [lid])
+        reclasificar(c, [lid])         # un cambio a mano en un dato de origen la deja como VALIDADA MANUAL
     final = db.q1("SELECT * FROM lineas WHERE id=?", (lid,))
     final["_cambios"] = {k: {"antes": lin[k], "despues": final[k]} for k in campos if lin[k] != final[k]}
     if incremento:
         final["_cambios"]["incremento_porcentual"] = incremento
     return final
+
+
+def completar_clasificacion():
+    """Líneas cargadas antes de que existiera la clasificación: lo que ya estaba tocado a mano queda como
+    VALIDADA MANUAL y el resto como VALIDADA, tomando sus valores actuales como datos de origen."""
+    with db.tx() as c:
+        for os_key in CON_CLASIFICACION:
+            c.execute("UPDATE lineas SET clasif='VALIDADA MANUAL', alta_manual=1, cambios_txt='modificada a mano antes de la clasificación' "
+                      "WHERE os=? AND origen_json IS NULL AND COALESCE(alta_manual,0)=0 AND clasif IS NULL "
+                      "AND (cruce='MANUAL' OR origen_valor LIKE 'manual%' OR origen_valor LIKE '%incremento%')", (os_key,))
+            tomar_origen(c, os_key, "origen_json IS NULL AND COALESCE(alta_manual,0)=0")
+            # líneas clasificadas antes de guardar el CUIT de origen: se completa con el actual
+            c.execute("UPDATE lineas SET origen_json=json_set(origen_json,'$.cuit',cuit) WHERE os=? AND origen_json IS NOT NULL "
+                      "AND json_extract(origen_json,'$.cuit') IS NULL", (os_key,))
 
 
 def completar_valores_lineas():
@@ -982,6 +998,144 @@ class Revalorizador:
         campos = ("cruce", "cuenta", "matricula", "profesional", "cuit", "especialidad", "categoria", "resp_fiscal", "cod_propuesto", "desc_propuesta", "valor_unit",
                   "valor_grilla", "origen_valor", "total")
         return nuevo, {k: {"antes": lin[k], "despues": nuevo[k]} for k in campos if lin[k] != nuevo[k]}
+
+
+# ───────────────────────── clasificación: validada / validada manual ─────────────────────────
+#
+# Solo para las obras sociales de CON_CLASIFICACION. Una línea queda VALIDADA cuando, después de cruzada
+# con EVWEB y valorizada, nadie cambió sus datos de origen; si alguno cambió, o la línea se agregó o se
+# copió a mano, queda VALIDADA MANUAL. Revalorizar y asignar IVA no la convierten en manual.
+
+CON_CLASIFICACION = ("SANCOR",)
+CAMPOS_ORIGEN = {"valor_unit": "valor", "cuenta": "cuenta", "profesional": "profesional", "cantidad": "cantidad",
+                 "cod_practica": "código", "fecha_prestacion": "fecha", "afiliado_numero": "N° afiliado",
+                 "afiliado_nombre": "afiliado"}
+# el CUIT se guarda para saber si un cambio de cuenta sigue siendo del mismo profesional
+_JSON_ORIGEN = "json_object(" + ",".join(f"'{k}',{k}" for k in (*CAMPOS_ORIGEN, "cuit")) + ")"
+
+
+def _mismo_profesional(base, lin):
+    """True si la línea sigue siendo del mismo médico que en origen, aunque haya cambiado de cuenta.
+    Se compara por CUIT; si falta en alguno de los dos, por el nombre."""
+    a, b = re.sub(r"\D", "", str(base.get("cuit") or "")), re.sub(r"\D", "", str(lin.get("cuit") or ""))
+    if a and b:
+        return a == b
+    return norm(base.get("profesional")) == norm(lin.get("profesional"))
+
+
+def tomar_origen(c, os_key, donde="origen_json IS NULL", params=()):
+    """Guarda como datos de origen los valores actuales de las líneas indicadas."""
+    if os_key in CON_CLASIFICACION:
+        c.execute(f"UPDATE lineas SET origen_json={_JSON_ORIGEN}, clasif=COALESCE(clasif,'VALIDADA') WHERE os=? AND {donde}",
+                  (os_key, *params))
+
+
+def _distinto(k, a, b):
+    if k in ("valor_unit", "cantidad"):
+        return abs(float(a or 0) - float(b or 0)) > 0.005
+    return str(a or "").strip() != str(b or "").strip()
+
+
+def clasificar(lin):
+    """(clasificación, qué cambió) de una línea respecto de sus datos de origen."""
+    if lin.get("alta_manual"):
+        return "VALIDADA MANUAL", lin.get("cambios_txt") or "línea agregada a mano"
+    try:
+        base = json.loads(lin.get("origen_json") or "{}")
+    except ValueError:
+        base = {}
+    dif = []
+    # cuenta y profesional: cambiar de cuenta dentro del mismo médico no cuenta; sí si pasa a otro profesional
+    if ("cuenta" in base or "profesional" in base) and not _mismo_profesional(base, lin):
+        de = " ".join(x for x in (str(base.get("profesional") or "").strip(), f"({base['cuenta']})" if base.get("cuenta") else "") if x)
+        a_ = " ".join(x for x in (str(lin.get("profesional") or "").strip(), f"({lin['cuenta']})" if lin.get("cuenta") else "") if x)
+        dif.append(f"profesional: {de or '—'} → {a_ or '—'}")
+    for k, nombre in CAMPOS_ORIGEN.items():
+        if k in ("cuenta", "profesional"):
+            continue
+        if k in base and _distinto(k, base[k], lin[k]):
+            a, b = base[k], lin[k]
+            if k == "valor_unit":
+                a, b = _ar(float(a or 0)), _ar(float(b or 0))
+            elif k == "cantidad":
+                a, b = f"{float(a or 0):g}", f"{float(b or 0):g}"
+            dif.append(f"{nombre}: {a or '—'} → {b or '—'}")
+    return ("VALIDADA MANUAL", " · ".join(dif)) if dif else ("VALIDADA", "")
+
+
+def reclasificar(c, ids):
+    """Recalcula la clasificación de las líneas (después de una edición o de una revalorización)."""
+    ids = list(ids)
+    for bloque in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+        for r in c.execute(f"SELECT * FROM lineas WHERE id IN ({','.join('?' * len(bloque))})", bloque).fetchall():
+            r = dict(r)
+            if r["os"] not in CON_CLASIFICACION:
+                continue
+            clasif, txt_ = clasificar(r)
+            if clasif != r["clasif"] or (txt_ or "") != (r["cambios_txt"] or ""):
+                c.execute("UPDATE lineas SET clasif=?, cambios_txt=? WHERE id=?", (clasif, txt_, r["id"]))
+
+
+def origen_automatico(c, ids, campos=("valor_unit",)):
+    """Un proceso automático (revalorizar, elegir el valor del archivo o de la grilla al procesar) cambió
+    estos campos: pasan a ser el nuevo dato de origen, así la línea no queda como manual por eso."""
+    ids = list(ids)
+    pares = ",".join(f"'$.{k}',{k}" for k in campos)
+    for bloque in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+        c.execute(f"UPDATE lineas SET origen_json=json_set(COALESCE(origen_json,'{{}}'),{pares}) "
+                  f"WHERE os IN ({','.join('?' * len(CON_CLASIFICACION))}) AND id IN ({','.join('?' * len(bloque))})",
+                  list(CON_CLASIFICACION) + bloque)
+    reclasificar(c, ids)
+
+
+def alta_manual(os_key, d, usuario=""):
+    """Agrega una línea cargada a mano en pre-facturación (queda como VALIDADA MANUAL)."""
+    if os_key not in CON_CLASIFICACION:
+        raise ValueError("En esta obra social no se pueden agregar líneas a mano.")
+    periodo = validar_periodo(txt(d.get("periodo")))
+    nro, cod = limpiar_id(d.get("nro_transaccion")), txt(d.get("cod_practica"))
+    if not nro or not cod:
+        raise ValueError("El N° de transacción y el código de prestación son obligatorios.")
+    cant = num(d.get("cantidad"), 1) or 1
+    padron = Padron(os_key)
+    prof = padron.por_cuenta.get(txt(d.get("cuenta")).upper()) if d.get("cuenta") else None
+    if d.get("cuenta") and not prof:
+        raise ValueError("La cuenta indicada no existe en el padrón de esta obra social.")
+    g = Grilla(os_key, periodo)
+    v_grilla = g.valor(cod, prof["categoria"] if prof else "") or valor_otros(os_key, cod, periodo, prof["categoria"] if prof else "",
+                                                                             prof["especialidad"] if prof else "")[0]
+    vu = num(d.get("valor_unit")) if txt(d.get("valor_unit")) else (v_grilla or 0)
+    fecha = fecha_ddmmaaaa(d.get("fecha_prestacion")) if d.get("fecha_prestacion") else ""
+    with db.tx() as c:
+        lid = c.execute(
+            "INSERT INTO lineas(os,periodo,estado,nro_transaccion,fecha_prestacion,afiliado_numero,afiliado_nombre,cod_practica,"
+            "descripcion,cantidad,cuenta,matricula,profesional,cuit,especialidad,categoria,valor_unit,total,origen_valor,cruce,"
+            "observacion,creado,valor_grilla,resp_fiscal,cod_propuesto,clasif,cambios_txt,alta_manual) "
+            "VALUES (?,?,'prefact',?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'MANUAL',?,?,?,?,?,'VALIDADA MANUAL','línea agregada a mano',1)",
+            (os_key, periodo, nro, fecha, txt(d.get("afiliado_numero")), txt(d.get("afiliado_nombre")), cod, txt(d.get("descripcion")),
+             cant, prof["cuenta"] if prof else "", padron.mp(prof) if prof else "", prof["nombre"] if prof else "",
+             prof["cuit"] if prof else "", prof["especialidad"] if prof else "", prof["categoria"] if prof else "",
+             vu, round(vu * cant, 2), "manual" if txt(d.get("valor_unit")) else (f"grilla {g.periodo}" if v_grilla else ""),
+             "Línea agregada a mano" + (f" por {usuario}" if usuario else ""), datetime.now().strftime("%d/%m/%Y %H:%M"),
+             v_grilla or None, prof["resp_fiscal"] if prof else "", cod)).lastrowid
+    return db.q1("SELECT * FROM lineas WHERE id=?", (lid,))
+
+
+def copiar_linea(lid, usuario=""):
+    """Crea en pre-facturación una copia de una prestación, lista para editar (queda como VALIDADA MANUAL)."""
+    lin = db.q1("SELECT * FROM lineas WHERE id=?", (lid,))
+    if not lin:
+        raise ValueError("Línea inexistente.")
+    if lin["os"] not in CON_CLASIFICACION:
+        raise ValueError("En esta obra social no se pueden copiar líneas.")
+    nueva = {k: v for k, v in lin.items() if k not in ("id", "template_id", "origen_json")}
+    nueva.update(estado="prefact", cruce="MANUAL", clasif="VALIDADA MANUAL", alta_manual=1,
+                 cambios_txt=f"copiada de la transacción {lin['nro_transaccion']} (editada)",
+                 observacion=f"Copia de la transacción {lin['nro_transaccion']}" + (f", hecha por {usuario}" if usuario else ""),
+                 creado=datetime.now().strftime("%d/%m/%Y %H:%M"))
+    with db.tx() as c:
+        nid = c.execute(f"INSERT INTO lineas({','.join(nueva)}) VALUES ({','.join('?' * len(nueva))})", list(nueva.values())).lastrowid
+    return db.q1("SELECT * FROM lineas WHERE id=?", (nid,))
 
 
 def codigos_difieren(lin):
@@ -1088,6 +1242,12 @@ def generar_template(os_key, ids):
     if len(periodos) > 1:
         raise ValueError("Las filas seleccionadas son de períodos distintos: " + ", ".join(sorted(periodos)))
     periodo = periodos.pop()
+    clasif = None
+    if os_key in CON_CLASIFICACION:        # un template por solapa: validadas o validadas manuales, sin mezclar
+        clases = {l["clasif"] or "VALIDADA" for l in lineas}
+        if len(clases) > 1:
+            raise ValueError("Las filas seleccionadas mezclan validadas y validadas manuales. Generá un template por cada solapa.")
+        clasif = clases.pop()
     malas = [l for l in lineas if validar_para_procesar(l) or not l["fecha_prestacion"] or not l["afiliado_numero"]]
     if malas:
         raise ValueError(f"{len(malas)} fila(s) sin cuenta, código, fecha, afiliado o valor (ej: transacción "
@@ -1117,12 +1277,12 @@ def generar_template(os_key, ids):
         nn = (c.execute("SELECT COALESCE(MAX(nn),0) FROM templates WHERE periodo=?", (periodo,)).fetchone()[0]) + 1
         nombre = f"Template_facturacion_{periodo}_{nn:02d}"
         cur = c.execute(
-            "INSERT INTO templates(os,periodo,nn,nombre,fecha,filas,total,contenido) VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO templates(os,periodo,nn,nombre,fecha,filas,total,contenido,clasif) VALUES (?,?,?,?,?,?,?,?,?)",
             (os_key, periodo, nn, nombre, datetime.now().strftime("%d/%m/%Y %H:%M"), len(lineas),
-             round(sum(l["total"] or 0 for l in lineas), 2), out.getvalue()))
+             round(sum(l["total"] or 0 for l in lineas), 2), out.getvalue(), clasif))
         tid = cur.lastrowid
         c.executemany("UPDATE lineas SET estado='template', template_id=? WHERE id=?", [(tid, l["id"]) for l in lineas])
-    return {"id": tid, "nombre": nombre, "filas": len(lineas)}
+    return {"id": tid, "nombre": nombre, "filas": len(lineas), **({"clasif": clasif} if clasif else {})}
 
 
 # ───────────────────────── presentaciones ─────────────────────────

@@ -862,23 +862,38 @@ function procesarConFuente(ids, recargar) {
   });
 }
 
+const CON_CLASIF = ["SANCOR"];      // obras sociales que separan VALIDADA de VALIDADA MANUAL
+const etClasif = c => `<span class="et ${c === "VALIDADA MANUAL" ? "avi" : "ok"}" title="${c === "VALIDADA MANUAL" ? "Validada manual" : "Validada"}">${c === "VALIDADA MANUAL" ? "VM" : "V"}</span>`;
+const etClasifLargo = c => `<span class="et ${c === "VALIDADA MANUAL" ? "avi" : "ok"}">${c === "VALIDADA MANUAL" ? "Validada manual" : "Validada"}</span>`;
+// dos hojas superpuestas: copiar
+const ICO_COPIAR = `<svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>`;
+
 async function vistaLineas(estado, cfg) {
   const F = S.filtros;
-  const par = { os: S.os, estado, periodo: F.periodo || "", q: F.q || "", cruce: F.cruce || "", prof: F.prof || "", nro: F.nro || "", rf: F.rf || "", afil: F.afil || "", cods: F.cods || "", valor: F.valor || "", cat: F.cat || "", esp: F.esp || "" };
+  const conClasif = CON_CLASIF.includes(S.os) && estado !== "template";
+  if (conClasif && estado === "facturacion" && !F.clasif) F.clasif = "VALIDADA";      // Facturación abre en la solapa «Validadas»
+  const par = { os: S.os, estado, periodo: F.periodo || "", q: F.q || "", cruce: F.cruce || "", prof: F.prof || "", nro: F.nro || "", rf: F.rf || "", afil: F.afil || "", cods: F.cods || "", valor: F.valor || "", cat: F.cat || "", esp: F.esp || "", clasif: conClasif ? (F.clasif || "") : "" };
   const conIva = estado !== "template";
   const opcCond = (lista, sel) => lista.map(c => `<option value="${esc(c)}" ${c === sel ? "selected" : ""}>${c === "-" ? "Sin dato" : esc(c)}</option>`).join("");
   const d = await api("/api/lineas?" + qs({ ...par, limite: S.limite, desde: S.pagina * S.limite }));
   S.filas = d.filas;
-  const colsLineas = ordenarCols([...COLS_LINEA.slice(0, -1),
+  const colsLineas = ordenarCols([...(conClasif ? [{ k: "clasif", t: "Estado", f: f => etClasif(f.clasif) }] : []), ...COLS_LINEA.slice(0, -1),
+    ...(conClasif ? [{ k: "cambios_txt", t: "Qué cambió", f: f => f.cambios_txt ? `<span class="cambio">${esc(f.cambios_txt)}</span>` : "" }] : []),
     { k: "resp_fiscal", t: "Cond. profesional" },
     ...(d.cond_afil.some(c => c !== "-") ? [{ k: "cond_afiliado", t: "Cond. afiliado" }] : []),
     { k: "iva", t: "IVA", f: f => f.iva === null || f.iva === undefined ? "" : `<span class="et ${f.iva ? "ok" : ""}">${esc(f.iva)}</span>` },
     COLS_LINEA[COLS_LINEA.length - 1]], "lineas");
   const recargar = () => vistaLineas(estado, cfg).catch(fallo);
+  const porClasif = k => (d.clasificacion && d.clasificacion[k]) || { lineas: 0, importe: 0 };
   $("#lista").innerHTML = `
+    ${conClasif && estado === "facturacion" ? `<div class="pestanas" role="tablist">
+      <button role="tab" aria-selected="${F.clasif !== "VALIDADA MANUAL"}" class="${F.clasif !== "VALIDADA MANUAL" ? "activo" : ""}" data-clasif="VALIDADA">Validadas <b>${miles(porClasif("VALIDADA").lineas)}</b></button>
+      <button role="tab" aria-selected="${F.clasif === "VALIDADA MANUAL"}" class="${F.clasif === "VALIDADA MANUAL" ? "activo" : ""}" data-clasif="VALIDADA MANUAL">Validadas manuales <b>${miles(porClasif("VALIDADA MANUAL").lineas)}</b></button>
+    </div>` : ""}
     <div class="banda"><div class="kpis"><div class="kpi"><span>Líneas</span><b>${miles(d.total)}</b></div>
       <div class="kpi"><span>Importe</span><b>${pesos(d.importe)}</b></div>
       ${estado === "prefact" ? `<div class="kpi"><span>Listas para procesar</span><b>${miles(d.listas)}</b></div><div class="kpi"><span>A revisar</span><b>${miles(d.total - d.listas)}</b></div>` : ""}
+      ${conClasif && estado === "prefact" ? `<div class="kpi"><span>Validadas (V)</span><b>${miles(porClasif("VALIDADA").lineas)}</b></div><div class="kpi"><span>Validadas manuales (VM)</span><b>${miles(porClasif("VALIDADA MANUAL").lineas)}</b></div>` : ""}
       <div class="kpi"><span>Seleccionadas</span><b id="nSel">0</b></div></div>
       <div class="acciones">${cfg.masivas}${conIva ? `<button class="btn" data-masiva id="mReval">Revalorizar seleccionadas</button><button class="btn" data-masiva id="mIva">Asignar IVA</button>` : ""}</div></div>
     <div class="filtros">
@@ -886,20 +901,46 @@ async function vistaLineas(estado, cfg) {
       ${estado === "prefact" ? `<label>Cruce<select id="fCru"><option value="">Todos</option>${["OK", ...(S.os === "SWISS" ? ["GRILLA"] : []), "MANUAL", "SIN EVWEB", "SIN PADRON"].map(c => `<option ${c === F.cruce ? "selected" : ""}>${c}</option>`).join("")}</select></label>` : ""}
       ${d.cond_prof.some(c => c !== "-") ? `<label>Condición del profesional<select id="fRf"><option value="">Todas</option>${opcCond(d.cond_prof, F.rf)}</select></label>` : ""}
       ${d.cond_afil.some(c => c !== "-") ? `<label>Condición del afiliado<select id="fAfil"><option value="">Todas</option>${opcCond(d.cond_afil, F.afil)}</select></label>` : ""}
+      ${conClasif && estado === "prefact" ? `<label>Estado<select id="fClasif"><option value="">Todos</option><option value="VALIDADA" ${F.clasif === "VALIDADA" ? "selected" : ""}>V · Validada</option><option value="VALIDADA MANUAL" ${F.clasif === "VALIDADA MANUAL" ? "selected" : ""}>VM · Validada manual</option></select></label>` : ""}
       <label>Cat.<select id="fCat"><option value="">Todas</option>${opcCond(d.categorias, F.cat)}</select></label>
       <label>Especialidad<select id="fEspL"><option value="">Todas</option>${opcCond(d.especialidades, F.esp)}</select></label>
       <label>Valor unitario<select id="fValor"><option value="">Todos</option><option value="sin" ${F.valor === "sin" ? "selected" : ""}>Sin valor (${miles(d.sin_valor)})</option><option value="con" ${F.valor === "con" ? "selected" : ""}>Con valor</option></select></label>
       ${d.difieren || F.cods ? `<label>Códigos<select id="fCods"><option value="">Todos</option><option value="difieren" ${F.cods === "difieren" ? "selected" : ""}>Difieren cód. (${miles(d.difieren)})</option><option value="coinciden" ${F.cods === "coinciden" ? "selected" : ""}>Coinciden códigos</option></select></label>` : ""}
       ${filtrosBusqueda(F, d.profesionales)}
       ${paginador(d.total)}<span class="sep"></span>
+      ${conClasif && estado === "prefact" ? `<button class="btn primario" id="lAgregar" title="Agregar una línea a mano">＋ Agregar línea</button>` : ""}
       ${conIva && d.total ? `<button class="btn" id="selFiltradas">Seleccionar las ${miles(d.total)} filtradas</button>` : ""}
       <a class="btn" href="/api/lineas/exportar?${qs(par)}">Exportar Excel</a>
       ${ordenGuardado("lineas").length ? `<button class="btn" id="colsReset">Restablecer columnas</button>` : ""}
     </div>
     <p class="suave sinMargen">Para cambiar el orden de las columnas, arrastrá el encabezado de una columna hasta el lugar donde la querés. El orden queda guardado en este navegador.</p>
-    ${tabla(colsLineas, d.filas, { sel: true, mover: true, vacio: (F.prof || F.nro || F.q || F.periodo || F.cruce || F.rf || F.afil || F.cat || F.esp || F.valor || F.cods) ? "Ninguna línea coincide con los filtros." : cfg.vacio, acciones: cfg.acciones })}`;
+    ${tabla(colsLineas, d.filas, { sel: true, mover: true, vacio: (F.prof || F.nro || F.q || F.periodo || F.cruce || F.rf || F.afil || F.cat || F.esp || F.valor || F.cods || (estado === "prefact" && F.clasif)) ? "Ninguna línea coincide con los filtros." : cfg.vacio, acciones: f => (conClasif && estado === "prefact" ? `<button class="btn mini" data-copiar="${f.id}" title="Copiar esta prestación para editarla" aria-label="Copiar esta prestación">${ICO_COPIAR}</button>` : "") + cfg.acciones(f) })}`;
   enlazarPaginador(recargar);
   enlazarColumnas("lineas", colsLineas, recargar);
+  // ── clasificación (SANCOR): solapas de Facturación, filtro de estado, alta manual y copia
+  $$("[data-clasif]").forEach(b => b.onclick = () => { F.clasif = b.dataset.clasif; S.pagina = 0; S.sel.clear(); recargar(); });
+  if ($("#fClasif")) $("#fClasif").onchange = e => { F.clasif = e.target.value; S.pagina = 0; S.sel.clear(); recargar(); };
+  $$("[data-copiar]").forEach(b => b.onclick = async () => {
+    try {
+      const r = await api(`/api/lineas/${b.dataset.copiar}/copiar`, { method: "POST" });
+      toast("Prestación copiada: queda como validada manual (VM), lista para editar"); contadores(); await vistaLineas(estado, cfg);
+      editarLinea(r, recargar);
+    } catch (err) { fallo(err); }
+  });
+  if ($("#lAgregar")) $("#lAgregar").onclick = () => {
+    const campos = [["nro_transaccion", "N° de orden / transacción", "required"], ["periodo", "Período (MMAAAA)", `required value="${esc(F.periodo || (d.periodos[0] || periodoPorDefecto()))}" maxlength="6"`],
+      ["fecha_prestacion", "Fecha de la prestación (dd/mm/aaaa)", ""], ["afiliado_numero", "N° de afiliado", ""], ["afiliado_nombre", "Afiliado", ""],
+      ["cod_practica", "Código de prestación", "required"], ["descripcion", "Descripción", ""], ["cantidad", "Cantidad", 'value="1" inputmode="decimal"'],
+      ["cuenta", "Cuenta del profesional", ""], ["valor_unit", "Valor unitario (vacío = el de la grilla)", 'inputmode="decimal"']];
+    modal(`<h3>Agregar línea a mano · ${NOMBRES[S.os]}</h3>
+      <form id="fla"><div class="rejilla">${campos.map(([k, t, extra]) => `<label>${t}<input name="${k}" ${extra}></label>`).join("")}</div>
+      <p class="suave">El profesional, la matrícula, la especialidad y la categoría se completan desde el padrón con la cuenta. La línea queda como validada manual (VM).</p>
+      <div class="pie"><button type="button" class="btn" data-cerrar>Cancelar</button><button class="btn primario">Agregar línea</button></div></form>`);
+    $("#fla").onsubmit = async e => {
+      e.preventDefault();
+      try { await api("/api/lineas", { json: { os: S.os, ...Object.fromEntries(new FormData(e.target)) } }); cerrarModal(); toast("Línea agregada como validada manual (VM)"); contadores(); recargar(); } catch (err) { fallo(err); }
+    };
+  };
   if ($("#fRf")) $("#fRf").onchange = e => { F.rf = e.target.value; S.pagina = 0; S.sel.clear(); recargar(); };
   if ($("#fAfil")) $("#fAfil").onchange = e => { F.afil = e.target.value; S.pagina = 0; S.sel.clear(); recargar(); };
   if ($("#fCods")) $("#fCods").onchange = e => { F.cods = e.target.value; S.pagina = 0; S.sel.clear(); recargar(); };
@@ -1088,7 +1129,7 @@ VISTAS.fact = async () => {
         try {
           const r = await api("/api/templates", { json: { os: S.os, ids: [...S.sel] } });
           S.sel.clear(); contadores();
-          modal(`<h3>Template generado</h3><p><b>${esc(r.nombre)}</b> · ${miles(r.filas)} filas</p>
+          modal(`<h3>Template generado</h3><p><b>${esc(r.nombre)}</b> · ${miles(r.filas)} filas${r.clasif ? " · " + (r.clasif === "VALIDADA MANUAL" ? "validadas manuales" : "validadas") : ""}</p>
             <div class="pie"><button class="btn" data-cerrar>Seguir acá</button><a class="btn" href="/api/templates/${r.id}/descargar">Descargar</a>
             <button class="btn primario" id="irTpl">Ir a Templates</button></div>`);
           $("#irTpl").onclick = () => { cerrarModal(); ir("templates"); };
@@ -1104,7 +1145,7 @@ VISTAS.fact = async () => {
 VISTAS.templates = async () => {
   $("#subtitulo").textContent = "Templates de importación generados desde Facturación.";
   const { filas } = await api("/api/templates?os=" + S.os);
-  const cols = [{ k: "nombre", t: "Template", f: f => `<b>${esc(f.nombre)}</b>` }, { k: "periodo", t: "Período" }, { k: "fecha", t: "Generado" },
+  const cols = [{ k: "nombre", t: "Template", f: f => `<b>${esc(f.nombre)}</b>` }, { k: "periodo", t: "Período" }, ...(filas.some(f => f.clasif) ? [{ k: "clasif", t: "Tipo", f: f => f.clasif ? etClasifLargo(f.clasif) : "" }] : []), { k: "fecha", t: "Generado" },
     { k: "filas", t: "Filas", num: true, f: f => miles(f.filas) }, { k: "total", t: "Importe", num: true, f: f => pesos(f.total) }];
   $("#vista").innerHTML = tabla(cols, filas, { vacio: "Todavía no se generaron templates para esta obra social.",
     acciones: f => `<a class="btn mini primario" href="/api/templates/${f.id}/descargar">Descargar</a>

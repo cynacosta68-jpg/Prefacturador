@@ -212,3 +212,6 @@ input.valorU{width:130px;text-align:right;font-weight:700;font-variant-numeric:t
 th.movible { cursor: grab; user-select: none; }
 th.movible.moviendo { opacity: .45; }
 th.movible.destino { box-shadow: inset 3px 0 0 #1e3a8a; }
+
+/* Qué dato de origen cambió en una línea validada manual */
+.cambio{color:#8a4b00;font-weight:600;font-size:12px}

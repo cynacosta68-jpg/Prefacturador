@@ -489,6 +489,25 @@ El Reporte de Liquidación de Swiss Medical no trae importes, así que la pre-fa
 - **Datos extraídos EVWEB** (todas las obras sociales): botón «Quitar datos EVWEB»; si no se usa, el archivo
   del día 25 los retira solo.
 
+## 11 quater. SANCOR: validadas y validadas manuales
+
+Solo en SANCOR, cada línea lleva una clasificación:
+
+- **VALIDADA** (en la tabla se ve como **V**): cruzó con EVWEB, quedó valorizada y nadie cambió sus datos de origen.
+- **VALIDADA MANUAL** (en la tabla, **VM**): después del cruce se cambió a mano alguno de sus datos de origen —valor, cuenta, profesional,
+  cantidad, código, fecha o afiliado—, o la línea se agregó o se copió a mano. La columna «Qué cambió» muestra el
+  dato anterior y el nuevo. Si el dato vuelve a su valor de origen, la línea vuelve a VALIDADA.
+- **Cambio de cuenta**: pasar la línea a otra cuenta del **mismo profesional** (mismo CUIT) no la convierte en
+  manual. Solo queda como VALIDADA MANUAL si la cuenta nueva es de otro profesional.
+- **No la convierten en manual**: «Revalorizar», elegir el valor del archivo o de la grilla al procesar, ni «Asignar IVA».
+
+En **Pre-facturación** hay un botón **＋ Agregar línea** (carga una prestación a mano; el profesional se completa
+desde el padrón con la cuenta) y un botón de **copiar** (ícono de dos hojas superpuestas) en cada fila (crea una copia y abre su edición). Las dos quedan
+como VALIDADA MANUAL. Hay un filtro «Estado» y los totales de cada clasificación.
+
+En **Facturación** las líneas procesadas se ven en dos solapas, **Validadas** y **Validadas manuales**, con las mismas
+opciones. El **template se genera uno por solapa**: no se pueden mezclar; en Templates se ve a cuál corresponde cada uno.
+
 ## 11 ter. Portal de Financiadores
 
 Módulo general (se entra desde la pantalla de inicio, para administradores y operadores) con el listado de las

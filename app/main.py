@@ -46,6 +46,7 @@ def _inicio():
     seguridad.sembrar_admin()
     logic.completar_fechas_evweb()
     logic.completar_valores_lineas()
+    logic.completar_clasificacion()
     seguridad.iniciar_backups()
 
 
@@ -527,6 +528,7 @@ async def valores_importar(os: str = Form(...), periodo: str = Form(""), archivo
     datos, nombre = await _leer(archivo)
     r = logic.importar_grilla(_os(os), periodo, datos, nombre)
     logic.completar_valores_lineas()
+    logic.completar_clasificacion()
     A(u, "valores.importar", _os(os), "grilla", r["periodo"], archivo=nombre, prestaciones=r["filas"],
       por_unidad=r["por_unidad"], fijas=r["fijas"], unidades=r["unidades"], solapas=r["hojas"])
     return r
@@ -897,9 +899,12 @@ _LISTA_SQL = ("COALESCE(cuenta,'')<>'' AND COALESCE(profesional,'')<>'' AND COAL
               "AND COALESCE(valor_unit,0)>0")        # misma regla que logic.validar_para_procesar
 
 
-def _lineas_sql(os_key, estado, periodo="", cruce="", prof="", nro="", rf="", afil="", cods="", valor="", cat="", esp=""):
+def _lineas_sql(os_key, estado, periodo="", cruce="", prof="", nro="", rf="", afil="", cods="", valor="", cat="", esp="", clasif=""):
     """Condición SQL (desde «FROM lineas …») y parámetros de los filtros de líneas."""
     sql, par = " FROM lineas WHERE os=? AND estado=?", [os_key, estado]
+    if clasif:      # VALIDADA / VALIDADA MANUAL
+        sql += " AND COALESCE(clasif,'VALIDADA')=?"
+        par.append(clasif)
     if cat:         # categoría del profesional («-» = sin dato)
         sql += " AND COALESCE(categoria,'')=?"
         par.append("" if cat == "-" else cat)
@@ -931,8 +936,8 @@ def _lineas_sql(os_key, estado, periodo="", cruce="", prof="", nro="", rf="", af
     return sql, par
 
 
-def _lineas(os_key, estado, periodo="", q="", cruce="", prof="", nro="", rf="", afil="", cods="", valor="", cat="", esp=""):
-    sql, par = _lineas_sql(os_key, estado, periodo, cruce, prof, nro, rf, afil, cods, valor, cat, esp)
+def _lineas(os_key, estado, periodo="", q="", cruce="", prof="", nro="", rf="", afil="", cods="", valor="", cat="", esp="", clasif=""):
+    sql, par = _lineas_sql(os_key, estado, periodo, cruce, prof, nro, rf, afil, cods, valor, cat, esp, clasif)
     filas = db.q("SELECT *" + sql + " ORDER BY id", par)
     if q:
         b = logic.norm(q)
@@ -944,21 +949,21 @@ def _lineas(os_key, estado, periodo="", q="", cruce="", prof="", nro="", rf="", 
 
 @app.get("/api/lineas")
 def lineas(os: str, estado: str, periodo: str = "", q: str = "", cruce: str = "", prof: str = "", nro: str = "",
-           rf: str = "", afil: str = "", cods: str = "", valor: str = "", cat: str = "", esp: str = "",
+           rf: str = "", afil: str = "", cods: str = "", valor: str = "", cat: str = "", esp: str = "", clasif: str = "",
            limite: int = 500, desde: int = 0,
            solo_ids: int = 0, u=Auth):
     os_key = _os(os)
     if estado not in ("prefact", "facturacion", "template"):
         raise HTTPException(400, "Estado inválido.")
     if q.strip():       # el texto libre ignora tildes y mayúsculas: se filtra en memoria
-        filas = _lineas(os_key, estado, periodo, q, cruce, prof, nro, rf, afil, cods, valor, cat, esp)
+        filas = _lineas(os_key, estado, periodo, q, cruce, prof, nro, rf, afil, cods, valor, cat, esp, clasif)
         if solo_ids:
             return {"ids": [f["id"] for f in filas]}
         total, importe = len(filas), round(sum(f["total"] or 0 for f in filas), 2)
         listas = sum(1 for f in filas if not logic.validar_para_procesar(f))
         tramo = filas[desde:desde + limite] if limite > 0 else filas
     else:               # sin texto libre: cuenta, suma y pagina la base de datos (rápido con muchas filas)
-        sql, par = _lineas_sql(os_key, estado, periodo, cruce, prof, nro, rf, afil, cods, valor, cat, esp)
+        sql, par = _lineas_sql(os_key, estado, periodo, cruce, prof, nro, rf, afil, cods, valor, cat, esp, clasif)
         if solo_ids:    # para «Seleccionar todas las filtradas»
             return {"ids": [r["id"] for r in db.q("SELECT id" + sql + " ORDER BY id", par)]}
         t = db.q1(f"SELECT COUNT(*) n, COALESCE(SUM(total),0) imp, COALESCE(SUM(CASE WHEN {_LISTA_SQL} THEN 1 ELSE 0 END),0) ok" + sql, par)
@@ -976,6 +981,9 @@ def lineas(os: str, estado: str, periodo: str = "", q: str = "", cruce: str = ""
             "profesionales": logic.opciones_profesional("lineas", os_key, "AND estado=?", (estado,)),
             "cond_prof": cond("resp_fiscal"), "cond_afil": cond("cond_afiliado"),
             "categorias": cond("categoria"), "especialidades": cond("especialidad"),
+            "clasificacion": ({r["k"]: {"lineas": r["n"], "importe": round(r["imp"] or 0, 2)} for r in db.q(
+                "SELECT COALESCE(clasif,'VALIDADA') k, COUNT(*) n, SUM(total) imp FROM lineas WHERE os=? AND estado=? GROUP BY 1",
+                (os_key, estado))} if os_key in logic.CON_CLASIFICACION else None),
             "difieren": db.scalar("SELECT COUNT(*) FROM lineas WHERE os=? AND estado=? AND COALESCE(cod_propuesto,'')<>'' "
                                   "AND LTRIM(cod_propuesto,'0')<>LTRIM(cod_practica,'0')", (os_key, estado))}
 
@@ -999,12 +1007,13 @@ async def lineas_resumen(request: Request, u=Auth):
 @app.get("/api/lineas/exportar")
 def lineas_exportar(os: str, estado: str, periodo: str = "", q: str = "", cruce: str = "", prof: str = "",
                     nro: str = "", rf: str = "", afil: str = "", cods: str = "", valor: str = "", cat: str = "",
-                    esp: str = "", u=Auth):
-    filas = _lineas(_os(os), estado, periodo, q, cruce, prof, nro, rf, afil, cods, valor, cat, esp)
+                    esp: str = "", clasif: str = "", u=Auth):
+    filas = _lineas(_os(os), estado, periodo, q, cruce, prof, nro, rf, afil, cods, valor, cat, esp, clasif)
     cols = ["periodo", "nro_transaccion", "fecha_prestacion", "afiliado_numero", "afiliado_nombre", "cod_practica",
             "cod_propuesto", "codigos", "descripcion", "cantidad", "cuenta", "matricula", "profesional", "cuit", "especialidad", "categoria",
             "valor_unit", "total", "valor_archivo", "valor_grilla", "total_archivo", "total_grilla", "origen_valor",
-            "cruce", "observacion", "resp_fiscal", "cond_afiliado", "iva", "coseguro"]
+            "cruce", "observacion", "resp_fiscal", "cond_afiliado", "iva", "coseguro"] + (
+        ["clasif", "cambios_txt"] if _os(os) in logic.CON_CLASIFICACION else [])
     for f in filas:
         f["codigos"] = "Difieren cód." if logic.codigos_difieren(f) else "Coinciden códigos"
         f["total_archivo"] = round(f["valor_archivo"] * (f["cantidad"] or 1), 2) if f["valor_archivo"] else None
@@ -1013,6 +1022,24 @@ def lineas_exportar(os: str, estado: str, periodo: str = "", q: str = "", cruce:
     nombre = {"prefact": "Prefacturacion", "facturacion": "Facturacion", "template": "Emitidas"}[estado]
     A(u, "lineas.exportar", _os(os), nombre.lower(), periodo or None, filas=len(filas))
     return _descarga(logic.df_a_xlsx(df, nombre), f"{nombre}_{_os(os)}_{periodo or 'todos'}.xlsx")
+
+
+@app.post("/api/lineas")
+async def linea_alta(request: Request, u=Auth):
+    """Agrega una línea a mano en pre-facturación (obras sociales con clasificación: queda VALIDADA MANUAL)."""
+    d = await request.json()
+    r = logic.alta_manual(_os(d.get("os")), d, u["usuario"])
+    A(u, "linea.alta_manual", r["os"], "linea", r["id"], **{k: r[k] for k in ("periodo", "nro_transaccion", "fecha_prestacion",
+      "afiliado_numero", "afiliado_nombre", "cod_practica", "cantidad", "cuenta", "profesional", "valor_unit", "total")})
+    return r
+
+
+@app.post("/api/lineas/{lid}/copiar")
+def linea_copiar(lid: int, u=Auth):
+    """Copia una prestación para editarla (queda VALIDADA MANUAL)."""
+    r = logic.copiar_linea(lid, u["usuario"])
+    A(u, "linea.copiar", r["os"], "linea", r["id"], copiada_de=lid, transaccion=r["nro_transaccion"], cod=r["cod_practica"], total=r["total"])
+    return r
 
 
 @app.put("/api/lineas/{lid}")
@@ -1061,6 +1088,8 @@ async def lineas_accion(request: Request, u=Auth):
                               (f["valor_unit"], f["total"], f["origen_valor"], f["cod_practica"], f["descripcion"], f["id"]))
                     if cambio_codigo:
                         f["_cod_antes"] = cod_antes
+                    if aplicada:      # elegir el valor del archivo o de la grilla no la convierte en manual
+                        logic.origen_automatico(c, [f["id"]])
                 elif accion == "rechazar" and f["estado"] == "facturacion":
                     c.execute("UPDATE lineas SET estado='prefact' WHERE id=?", (f["id"],))
                 elif accion == "eliminar" and f["estado"] in ("prefact", "facturacion"):
@@ -1104,6 +1133,7 @@ async def lineas_accion(request: Request, u=Auth):
                         continue
                     c.execute(f"UPDATE lineas SET {','.join(k + '=?' for k in cambios)} WHERE id=?",
                               [nuevo[k] for k in cambios] + [f["id"]])
+                    logic.origen_automatico(c, [f["id"]], [k for k in cambios if k in logic.CAMPOS_ORIGEN or k == "cuit"] or ["valor_unit"])
                     afectadas.append({"id": f["id"], "transaccion": f["nro_transaccion"], "cambios": cambios})
         for i in range(0, len(afectadas), 500):
             A(u, "lineas.revalorizar", os_key, "linea", None, cantidad=len(afectadas), parte=i // 500 + 1, segun=modo,
@@ -1144,7 +1174,7 @@ async def template_generar(request: Request, u=Auth):
 
 @app.get("/api/templates")
 def templates(os: str, u=Auth):
-    return {"filas": db.q("SELECT id,os,periodo,nn,nombre,fecha,filas,total FROM templates WHERE os=? ORDER BY id DESC",
+    return {"filas": db.q("SELECT id,os,periodo,nn,nombre,fecha,filas,total,clasif FROM templates WHERE os=? ORDER BY id DESC",
                           (_os(os),))}
 
 
