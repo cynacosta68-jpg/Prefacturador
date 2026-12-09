@@ -341,7 +341,7 @@ VISTAS.padron = async () => {
     </div>
     ${S.os === "GALENO" && filas.length && !filas.some(f => f.matricula) ? `<div class="aviso info">La base de GALENO no trae matrícula provincial (MP). Para la planilla de Galeno se toma la MP del mismo CUIT en los padrones de SANCOR / AVALIAN; también podés cargarla acá.</div>` : ""}
     ${tabla(cols, filas, { vacio: "Padrón vacío. Importá la base de profesionales de esta obra social.",
-      acciones: f => `<button class="btn mini" data-ed="${f.id}">Editar</button>` })}`;
+      acciones: f => `<button class="btn mini ico-solo" data-ed="${f.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>` })}`;
   $("#q").oninput = conDemora(e => { S.filtros.q = e.target.value; VISTAS.padron().then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }); });
   $("#arch").onchange = async e => {
     const a = e.target.files[0]; if (!a) return;
@@ -482,7 +482,7 @@ VISTAS.valores = async () => {
       <button class="btn peligro" id="vElim" disabled>Eliminar seleccionadas</button>
       ${paginador(d.total)}
     </div>
-    ${tabla(cols, d.filas, { sel: true, vacio: "Sin prestaciones para ese filtro.", acciones: f => f.tipo_valor === "fijo" ? `<button class="btn mini" data-fijo="${f.id}">Cambiar valor</button>` : "" })}`}
+    ${tabla(cols, d.filas, { sel: true, vacio: "Sin prestaciones para ese filtro.", acciones: f => f.tipo_valor === "fijo" ? `<button class="btn mini ico-solo" data-fijo="${f.id}" title="Cambiar valor" aria-label="Cambiar valor">${ICO_LAPIZ}</button>` : "" })}`}
     </div>
 ` : `<div class="tabla"><div class="vacio">Todavía no hay grillas cargadas para esta obra social. Subí el Excel de la grilla tal como lo entrega la obra social.</div></div>`}`;
 
@@ -529,7 +529,7 @@ VISTAS.valores = async () => {
         { k: "vigencia", t: "Vigencia desde" },
         { k: "valor", t: "Valor · todas las categorías", num: true, f: x => monto(x.valor) },
         { k: "valor_r", t: "Valor · categoría R", num: true, f: x => x.valor_r ? pesos(x.valor_r) : `<span class="suave">igual al general</span>` },
-      ], otros, { sel: true, vacio: "Todavía no hay valores cargados a mano.", acciones: x => `<button class="btn mini" data-otro="${x.id}">Editar</button>` })}`;
+      ], otros, { sel: true, vacio: "Todavía no hay valores cargados a mano.", acciones: x => `<button class="btn mini ico-solo" data-otro="${x.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>` })}`;
     const formOtro = x => {
       const v = n => n ? String(n).replace(".", ",") : "";
       modal(`<h3>${x ? "Editar valor" : "Agregar valor"}</h3><form id="fo"><div class="rejilla">
@@ -865,6 +865,11 @@ function procesarConFuente(ids, recargar) {
 const CON_CLASIF = ["SANCOR"];      // obras sociales que separan VALIDADA de VALIDADA MANUAL
 const etClasif = c => `<span class="et ${c === "VALIDADA MANUAL" ? "avi" : "ok"}" title="${c === "VALIDADA MANUAL" ? "Validada manual" : "Validada"}">${c === "VALIDADA MANUAL" ? "VM" : "V"}</span>`;
 const etClasifLargo = c => `<span class="et ${c === "VALIDADA MANUAL" ? "avi" : "ok"}">${c === "VALIDADA MANUAL" ? "Validada manual" : "Validada"}</span>`;
+// íconos de las acciones de cada fila: lápiz (modificar), tacho (eliminar) y tilde (procesar)
+const ICO_LAPIZ = `<svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11.2 2.6l2.2 2.2L5.6 12.6l-3 .8.8-3z"/><path d="M9.8 4l2.2 2.2"/></svg>`;
+const ICO_TACHO = `<svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5h11"/><path d="M6 4.5V3a.8.8 0 0 1 .8-.8h2.4A.8.8 0 0 1 10 3v1.5"/><path d="M4 4.5l.6 8a1.2 1.2 0 0 0 1.2 1.1h4.4a1.2 1.2 0 0 0 1.2-1.1l.6-8"/><path d="M6.7 7v4M9.3 7v4"/></svg>`;
+const ICO_TILDE = `<svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>`;
+const btnIco = (clase, dato, id, ico, texto) => `<button class="btn mini ico-solo ${clase}" data-${dato}="${id}" title="${texto}" aria-label="${texto}">${ico}</button>`;
 // dos hojas superpuestas: copiar
 const ICO_COPIAR = `<svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V4a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>`;
 
@@ -914,7 +919,7 @@ async function vistaLineas(estado, cfg) {
       ${ordenGuardado("lineas").length ? `<button class="btn" id="colsReset">Restablecer columnas</button>` : ""}
     </div>
     <p class="suave sinMargen">Para cambiar el orden de las columnas, arrastrá el encabezado de una columna hasta el lugar donde la querés. El orden queda guardado en este navegador.</p>
-    ${tabla(colsLineas, d.filas, { sel: true, mover: true, vacio: (F.prof || F.nro || F.q || F.periodo || F.cruce || F.rf || F.afil || F.cat || F.esp || F.valor || F.cods || (estado === "prefact" && F.clasif)) ? "Ninguna línea coincide con los filtros." : cfg.vacio, acciones: f => (conClasif && estado === "prefact" ? `<button class="btn mini" data-copiar="${f.id}" title="Copiar esta prestación para editarla" aria-label="Copiar esta prestación">${ICO_COPIAR}</button>` : "") + cfg.acciones(f) })}`;
+    ${tabla(colsLineas, d.filas, { sel: true, mover: true, vacio: (F.prof || F.nro || F.q || F.periodo || F.cruce || F.rf || F.afil || F.cat || F.esp || F.valor || F.cods || (estado === "prefact" && F.clasif)) ? "Ninguna línea coincide con los filtros." : cfg.vacio, acciones: f => (conClasif && estado === "prefact" ? btnIco("", "copiar", f.id, ICO_COPIAR, "Copiar") : "") + cfg.acciones(f) })}`;
   enlazarPaginador(recargar);
   enlazarColumnas("lineas", colsLineas, recargar);
   // ── clasificación (SANCOR): solapas de Facturación, filtro de estado, alta manual y copia
@@ -1099,9 +1104,7 @@ VISTAS.prefact = async () => {
     masivas: `<button class="btn ok" data-masiva id="mProc">Procesar seleccionadas</button>
       <button class="btn" data-masiva id="mEdit">Modificar seleccionadas</button>
       <button class="btn peligro" data-masiva id="mElim">Eliminar seleccionadas</button>`,
-    acciones: f => `<button class="btn mini" data-editar="${f.id}">Modificar</button>
-      <button class="btn mini peligro" data-eliminar="${f.id}">Eliminar</button>
-      <button class="btn mini ok" data-procesar="${f.id}">Procesar</button>`,
+    acciones: f => btnIco("", "editar", f.id, ICO_LAPIZ, "Modificar") + btnIco("peligro", "eliminar", f.id, ICO_TACHO, "Eliminar") + btnIco("ok", "procesar", f.id, ICO_TILDE, "Procesar"),
     enlazar: recargar => {
       $("#mProc").onclick = () => procesarConFuente([...S.sel], recargar);
       $("#mEdit").onclick = () => edicionMasiva(recargar);
@@ -1119,8 +1122,7 @@ VISTAS.fact = async () => {
     masivas: `<button class="btn primario" data-masiva id="mTpl">Generar template</button>
       <button class="btn" data-masiva id="mEdit">Modificar seleccionadas</button>
       <button class="btn peligro" data-masiva id="mRech">Rechazar seleccionadas</button>`,
-    acciones: f => `<button class="btn mini" data-editar="${f.id}">Modificar</button>
-      <button class="btn mini peligro" data-rechazar="${f.id}">Rechazar</button>`,
+    acciones: f => btnIco("", "editar", f.id, ICO_LAPIZ, "Modificar") + `<button class="btn mini peligro" data-rechazar="${f.id}">Rechazar</button>`,
     enlazar: recargar => {
       $("#mEdit").onclick = () => edicionMasiva(recargar);
       $("#mRech").onclick = () => accion("rechazar", [...S.sel], recargar, "devuelta(s) a Pre-facturación");
@@ -1349,7 +1351,7 @@ VISTAS.usuarios = async () => {
     ${tabla([{ k: "usuario", t: "Usuario" }, { k: "nombre", t: "Nombre" }, { k: "rol", t: "Rol", f: f => f.rol === "admin" ? "Administrador" : "Operador" },
       { k: "activo", t: "Estado", f: f => f.activo ? `<span class="et ok">Activo</span>` : `<span class="et mal">Inactivo</span>` },
       { k: "ultimo_ingreso", t: "Último ingreso" }, { k: "creado", t: "Creado" }], filas,
-      { acciones: f => `<button class="btn mini" data-ed="${f.id}">Editar</button>` })}`;
+      { acciones: f => `<button class="btn mini ico-solo" data-ed="${f.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>` })}`;
   const form = f => {
     modal(`<h3>${f ? "Editar usuario " + esc(f.usuario) : "Nuevo usuario"}</h3><form id="fu"><div class="rejilla">
       ${f ? "" : `<label>Usuario<input name="usuario" required autocomplete="off"></label>`}
@@ -1404,7 +1406,7 @@ VISTAS.financiadores = async () => {
     </div>
     <p class="suave sinMargen">En los mails de presentación van siempre en copia: <b>${esc(d.cc || "nadie")}</b> <button class="btn mini" id="fCc">Cambiar</button></p>
     ${tabla(cols, filas, { vacio: d.filas.length ? "Ninguna obra social coincide con la búsqueda." : "Todavía no hay financiadores. Importá el Excel «Portal de OS» o agregalos a mano.",
-      acciones: f => `<button class="btn mini primario" data-presentar="${f.id}">Presentar</button><button class="btn mini" data-ed="${f.id}">Editar</button>` })}`;
+      acciones: f => `<button class="btn mini primario" data-presentar="${f.id}">Presentar</button><button class="btn mini ico-solo" data-ed="${f.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>` })}`;
   const recargar = () => VISTAS.financiadores().catch(fallo);
   $("#q").oninput = conDemora(e => { F.q = e.target.value; VISTAS.financiadores().then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fallo); });
   $("#fMod").onchange = e => { F.mod = e.target.value; recargar(); };
@@ -1465,9 +1467,9 @@ VISTAS.financiadores = async () => {
       <p id="pEstado">Período ${esc(r.periodo)}, factura ${esc(r.factura)} por ${pesos(r.importe)}. <b>Todavía no está registrada</b>: el número de presentación se genera al tocar «Abrir el portal».</p>
       <dl class="detalleFila">
         <div><dt>Portal</dt><dd>${esc(r.url)}</dd></div>
-        <div><dt>Usuario</dt><dd><code id="pUsu">${esc(r.usuario || "—")}</code> ${r.usuario ? `<button class="btn mini" id="cUsu">Copiar</button>` : ""}</dd></div>
-        <div><dt>Contraseña</dt><dd>${r.clave ? `<code id="pCla">●●●●●●●●</code> <button class="btn mini" id="vCla">Mostrar</button> <button class="btn mini" id="cCla">Copiar</button>` : `<span class="et avi">no está cargada</span>`}</dd></div>
-        ${r.link ? `<div><dt>Documentación</dt><dd><a class="enlace" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">${esc(r.link)}</a> <button class="btn mini" id="cLink">Copiar</button></dd></div>` : ""}
+        <div><dt>Usuario</dt><dd><code id="pUsu">${esc(r.usuario || "—")}</code> ${r.usuario ? `<button class="btn mini ico-solo" id="cUsu" title="Copiar" aria-label="Copiar">${ICO_COPIAR}</button>` : ""}</dd></div>
+        <div><dt>Contraseña</dt><dd>${r.clave ? `<code id="pCla">●●●●●●●●</code> <button class="btn mini" id="vCla">Mostrar</button> <button class="btn mini ico-solo" id="cCla" title="Copiar" aria-label="Copiar">${ICO_COPIAR}</button>` : `<span class="et avi">no está cargada</span>`}</dd></div>
+        ${r.link ? `<div><dt>Documentación</dt><dd><a class="enlace" href="${esc(r.link)}" target="_blank" rel="noopener noreferrer">${esc(r.link)}</a> <button class="btn mini ico-solo" id="cLink" title="Copiar" aria-label="Copiar">${ICO_COPIAR}</button></dd></div>` : ""}
       </dl>
       <p class="suave">Al abrir el portal se copia el usuario; pegalo y después copiá la contraseña con su botón. Por seguridad del navegador, la aplicación no puede escribir dentro de la página de la obra social.</p>
       <div class="pie"><button class="btn" data-cerrar>Cerrar</button><button class="btn primario" id="pAbrir">Abrir el portal</button></div>`);
@@ -1553,7 +1555,7 @@ VISTAS.financiadores = async () => {
           { k: "importe", t: "Importe", num: true, f: x => pesos(x.importe) }, { k: "via", t: "Por" },
           { k: "link", t: "Documentación", f: x => x.link ? `<a class="enlace" href="${esc(x.link)}" target="_blank" rel="noopener noreferrer">abrir</a>` : "" },
           { k: "usuario", t: "Usuario" }], h.filas, { vacio: "Todavía no se registró ninguna presentación.",
-          acciones: admin ? x => `<button class="btn mini peligro" data-borrar="${x.id}">Eliminar</button>` : null })}
+          acciones: admin ? x => `<button class="btn mini ico-solo peligro" data-borrar="${x.id}" title="Eliminar" aria-label="Eliminar">${ICO_TACHO}</button>` : null })}
         <div class="pie">${admin && h.filas.length ? `<button class="btn peligro" id="hTodas">Eliminar todas</button><span class="sep"></span>` : ""}<button class="btn primario" data-cerrar>Cerrar</button></div>`);
       $$("[data-borrar]").forEach(x => x.onclick = async () => {
         const e = h.filas.find(y => y.id === +x.dataset.borrar);
