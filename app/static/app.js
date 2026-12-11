@@ -1290,12 +1290,18 @@ VISTAS.auditoria = async () => {
     </div>
     ${tabla([{ k: "fecha", t: "Fecha" }, { k: "usuario", t: "Usuario" }, { k: "ip", t: "IP" }, { k: "accion", t: "Acción" }, { k: "os", t: "Obra social" },
       { k: "entidad_id", t: "Ref." }, { k: "detalle", t: "Detalle", f: f => `<div class="detalle">${det(f)}</div>` }], d.filas,
-      { vacio: "Sin registros para ese filtro.", acciones: f => f.detalle ? `<button class="btn mini" data-ver="${f.id}">Ver</button>` : "" })}`;
+      { vacio: "Sin registros para ese filtro.", acciones: f => (f.accion === "lineas.procesar" ? `<button class="btn mini peligro" data-deshproc="${f.id}" title="Devolver estas líneas a Pre-facturación">Deshacer</button>` : "") + (f.detalle ? `<button class="btn mini" data-ver="${f.id}">Ver</button>` : "") })}`;
   const recargar = () => VISTAS.auditoria().catch(fallo);
   [["aDesde", "desde"], ["aHasta", "hasta"], ["aUsu", "usuario"], ["aAcc", "accion"]].forEach(([id, k]) => $("#" + id).onchange = e => { F[k] = e.target.value; S.pagina = 0; recargar(); });
   $("#q").oninput = conDemora(e => { F.q = e.target.value; S.pagina = 0; VISTAS.auditoria().then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fallo); });
   $("#aAnt").onclick = () => { S.pagina--; recargar(); };
   $("#aSig").onclick = () => { S.pagina++; recargar(); };
+  $$("[data-deshproc]").forEach(b => b.onclick = async () => {
+    const f = d.filas.find(x => x.id === +b.dataset.deshproc);
+    let n = ""; try { n = JSON.parse(f.detalle).lineas.length; } catch (e) { /* sin detalle */ }
+    if (!await confirmar(`¿Deshacer este procesamiento? ${n ? miles(n) + " línea(s)" : "Las líneas"} de ${f.os} vuelven a Pre-facturación. Las que ya estén en un template o se hayan eliminado no se tocan.`, "Deshacer", "peligro")) return;
+    try { const r = await api(`/api/auditoria/${f.id}/deshacer`, { method: "POST" }); toast(`${miles(r.devueltas)} línea(s) devueltas a Pre-facturación` + (r.omitidas ? ` · ${miles(r.omitidas)} ya no estaban en Facturación` : "")); recargar(); } catch (err) { fallo(err); }
+  });
   $$("[data-ver]").forEach(b => b.onclick = () => {
     const f = d.filas.find(x => x.id === +b.dataset.ver);
     let txt = f.detalle; try { txt = JSON.stringify(JSON.parse(f.detalle), null, 2); } catch (e) { /* texto plano */ }

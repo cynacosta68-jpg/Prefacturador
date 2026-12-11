@@ -242,6 +242,34 @@ def auditoria(q: str = "", usuario: str = "", accion: str = "", desde: str = "",
             "acciones": sorted({r["accion"].split(".")[0] for r in db.q("SELECT DISTINCT accion FROM auditoria")})}
 
 
+@app.post("/api/auditoria/{aid}/deshacer")
+def auditoria_deshacer(aid: int, u=Admin):
+    """Deshace un procesamiento: devuelve a Pre-facturación las líneas de ese registro que sigan en Facturación."""
+    reg = db.q("SELECT * FROM auditoria WHERE id=?", (aid,))
+    if not reg or reg[0]["accion"] != "lineas.procesar":
+        raise HTTPException(400, "Solo se puede deshacer un registro de procesamiento de líneas.")
+    reg = reg[0]
+    try:
+        ids = [int(x["id"]) for x in json.loads(reg["detalle"] or "{}").get("lineas", [])]
+    except (ValueError, TypeError, KeyError):
+        ids = []
+    if not ids:
+        raise HTTPException(400, "El registro no tiene el detalle de las líneas procesadas.")
+    devueltas = []
+    with db.tx() as c:
+        for bloque in (ids[i:i + 500] for i in range(0, len(ids), 500)):
+            marcas = ",".join("?" * len(bloque))
+            filas = c.execute(f"SELECT id, nro_transaccion FROM lineas WHERE os=? AND estado='facturacion' AND id IN ({marcas})",
+                              [reg["os"]] + bloque).fetchall()
+            for f in filas:
+                c.execute("UPDATE lineas SET estado='prefact' WHERE id=?", (f["id"],))
+                devueltas.append({"id": f["id"], "transaccion": f["nro_transaccion"]})
+    if devueltas:
+        A(u, "lineas.rechazar", reg["os"], "linea", None, cantidad=len(devueltas), motivo=f"deshace el procesamiento del registro {aid}",
+          registro_deshecho=aid, lineas=devueltas)
+    return {"devueltas": len(devueltas), "omitidas": len(ids) - len(devueltas)}
+
+
 @app.get("/api/auditoria/exportar")
 def auditoria_exportar(q: str = "", usuario: str = "", accion: str = "", desde: str = "", hasta: str = "", u=Admin):
     filas = _auditoria(q, usuario, accion, desde, hasta)
