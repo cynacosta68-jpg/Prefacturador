@@ -242,13 +242,78 @@ def auditoria(q: str = "", usuario: str = "", accion: str = "", desde: str = "",
             "acciones": sorted({r["accion"].split(".")[0] for r in db.q("SELECT DISTINCT accion FROM auditoria")})}
 
 
+DESHACIBLES = ("lineas.procesar", "lineas.modificar_masivo", "linea.modificar", "padron.alta")
+
+
+def _deshacer_modificacion(reg, u):
+    """Vuelve cada dato modificado a su valor anterior. Solo toca los datos que siguen como los dejó esa
+    modificación: si después alguien los cambió otra vez, se respetan."""
+    try:
+        det = json.loads(reg["detalle"] or "{}")
+    except ValueError:
+        det = {}
+    if reg["accion"] == "linea.modificar":
+        items = [{"id": reg["entidad_id"], "cambios": det.get("cambios") or {}}]
+    else:
+        items = [x for x in det.get("lineas") or [] if x.get("cambios")]   # registros viejos traían cada línea repetida sin cambios
+    if not items:
+        raise HTTPException(400, "El registro no tiene el detalle de las líneas modificadas.")
+    restauradas, omitidas = [], 0
+    with db.tx() as c:
+        columnas = {r[1] for r in c.execute("PRAGMA table_info(lineas)")}
+        for it in items:
+            try:
+                lid = int(it["id"])
+            except (KeyError, TypeError, ValueError):
+                omitidas += 1
+                continue
+            lin = c.execute("SELECT * FROM lineas WHERE id=? AND os=?", (lid, reg["os"])).fetchone()
+            if not lin or lin["estado"] == "template":
+                omitidas += 1
+                continue
+            vuelve = {k: v.get("antes") for k, v in (it.get("cambios") or {}).items()
+                      if k in columnas and isinstance(v, dict) and "antes" in v and lin[k] == v.get("despues")}
+            if not vuelve:
+                omitidas += 1
+                continue
+            c.execute(f"UPDATE lineas SET {','.join(k + '=?' for k in vuelve)} WHERE id=?", list(vuelve.values()) + [lid])
+            restauradas.append({"id": lid, "transaccion": lin["nro_transaccion"],
+                                "cambios": {k: {"antes": lin[k], "despues": v} for k, v in vuelve.items()}})
+        logic.reclasificar(c, [r["id"] for r in restauradas])
+    for i in range(0, len(restauradas), 500):
+        A(u, "lineas.deshacer_modificacion", reg["os"], "linea", None, cantidad=len(restauradas), parte=i // 500 + 1,
+          registro_deshecho=reg["id"], lineas=restauradas[i:i + 500])
+    return {"tipo": "modificacion", "devueltas": len(restauradas), "omitidas": omitidas}
+
+
+def _deshacer_alta_padron(reg, u):
+    try:
+        det = json.loads(reg["detalle"] or "{}")
+    except ValueError:
+        det = {}
+    fila = db.q1("SELECT * FROM profesionales WHERE os=? AND cuenta=? AND cuit=? AND nombre=? ORDER BY id DESC",
+                 (reg["os"], det.get("cuenta", ""), det.get("cuit", ""), det.get("nombre", "")))
+    if not fila:
+        return {"tipo": "padron", "devueltas": 0, "omitidas": 1}
+    with db.tx() as c:
+        c.execute("DELETE FROM profesionales WHERE id=?", (fila["id"],))
+    fila.pop("nombre_norm", None)
+    A(u, "padron.baja", reg["os"], "profesional", fila["id"], motivo=f"deshace el alta del registro {reg['id']}",
+      **{k: v for k, v in fila.items() if k not in ("id", "os")})
+    return {"tipo": "padron", "devueltas": 1, "omitidas": 0}
+
+
 @app.post("/api/auditoria/{aid}/deshacer")
 def auditoria_deshacer(aid: int, u=Admin):
     """Deshace un procesamiento: devuelve a Pre-facturación las líneas de ese registro que sigan en Facturación."""
     reg = db.q("SELECT * FROM auditoria WHERE id=?", (aid,))
-    if not reg or reg[0]["accion"] != "lineas.procesar":
-        raise HTTPException(400, "Solo se puede deshacer un registro de procesamiento de líneas.")
+    if not reg or reg[0]["accion"] not in DESHACIBLES:
+        raise HTTPException(400, "Este tipo de registro no se puede deshacer desde acá.")
     reg = reg[0]
+    if reg["accion"] in ("lineas.modificar_masivo", "linea.modificar"):
+        return _deshacer_modificacion(reg, u)
+    if reg["accion"] == "padron.alta":
+        return _deshacer_alta_padron(reg, u)
     try:
         ids = [int(x["id"]) for x in json.loads(reg["detalle"] or "{}").get("lineas", [])]
     except (ValueError, TypeError, KeyError):
@@ -267,7 +332,7 @@ def auditoria_deshacer(aid: int, u=Admin):
     if devueltas:
         A(u, "lineas.rechazar", reg["os"], "linea", None, cantidad=len(devueltas), motivo=f"deshace el procesamiento del registro {aid}",
           registro_deshecho=aid, lineas=devueltas)
-    return {"devueltas": len(devueltas), "omitidas": len(ids) - len(devueltas)}
+    return {"tipo": "procesar", "devueltas": len(devueltas), "omitidas": len(ids) - len(devueltas)}
 
 
 @app.get("/api/auditoria/exportar")
@@ -1126,8 +1191,8 @@ async def lineas_accion(request: Request, u=Auth):
                     if f["iva"] == iva:
                         continue
                     c.execute("UPDATE lineas SET iva=? WHERE id=?", (iva, f["id"]))
-                elif accion == "editar" and f["estado"] in ("prefact", "facturacion"):
-                    pass
+                elif accion == "editar":   # la edición masiva se hace más abajo, con su propio registro
+                    continue
                 else:
                     continue
                 hechas += 1

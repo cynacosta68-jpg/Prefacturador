@@ -1290,7 +1290,7 @@ VISTAS.auditoria = async () => {
     </div>
     ${tabla([{ k: "fecha", t: "Fecha" }, { k: "usuario", t: "Usuario" }, { k: "ip", t: "IP" }, { k: "accion", t: "Acción" }, { k: "os", t: "Obra social" },
       { k: "entidad_id", t: "Ref." }, { k: "detalle", t: "Detalle", f: f => `<div class="detalle">${det(f)}</div>` }], d.filas,
-      { vacio: "Sin registros para ese filtro.", acciones: f => (f.accion === "lineas.procesar" ? `<button class="btn mini peligro" data-deshproc="${f.id}" title="Devolver estas líneas a Pre-facturación">Deshacer</button>` : "") + (f.detalle ? `<button class="btn mini" data-ver="${f.id}">Ver</button>` : "") })}`;
+      { vacio: "Sin registros para ese filtro.", acciones: f => (["lineas.procesar", "lineas.modificar_masivo", "linea.modificar", "padron.alta"].includes(f.accion) ? `<button class="btn mini peligro" data-deshproc="${f.id}" title="Deshacer esta acción">Deshacer</button>` : "") + (f.detalle ? `<button class="btn mini" data-ver="${f.id}">Ver</button>` : "") })}`;
   const recargar = () => VISTAS.auditoria().catch(fallo);
   [["aDesde", "desde"], ["aHasta", "hasta"], ["aUsu", "usuario"], ["aAcc", "accion"]].forEach(([id, k]) => $("#" + id).onchange = e => { F[k] = e.target.value; S.pagina = 0; recargar(); });
   $("#q").oninput = conDemora(e => { F.q = e.target.value; S.pagina = 0; VISTAS.auditoria().then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fallo); });
@@ -1299,8 +1299,18 @@ VISTAS.auditoria = async () => {
   $$("[data-deshproc]").forEach(b => b.onclick = async () => {
     const f = d.filas.find(x => x.id === +b.dataset.deshproc);
     let n = ""; try { n = JSON.parse(f.detalle).lineas.length; } catch (e) { /* sin detalle */ }
-    if (!await confirmar(`¿Deshacer este procesamiento? ${n ? miles(n) + " línea(s)" : "Las líneas"} de ${f.os} vuelven a Pre-facturación. Las que ya estén en un template o se hayan eliminado no se tocan.`, "Deshacer", "peligro")) return;
-    try { const r = await api(`/api/auditoria/${f.id}/deshacer`, { method: "POST" }); toast(`${miles(r.devueltas)} línea(s) devueltas a Pre-facturación` + (r.omitidas ? ` · ${miles(r.omitidas)} ya no estaban en Facturación` : "")); recargar(); } catch (err) { fallo(err); }
+    const cuantas = n ? miles(n) + " línea(s)" : "Las líneas";
+    const pregunta = f.accion === "lineas.procesar" ? `¿Deshacer este procesamiento? ${cuantas} de ${f.os} vuelven a Pre-facturación. Las que ya estén en un template o se hayan eliminado no se tocan.`
+      : f.accion === "padron.alta" ? `¿Deshacer esta alta? Se quita ese profesional del padrón de ${f.os}. Las líneas no se modifican.`
+        : `¿Deshacer esta modificación? ${n ? cuantas : "La línea"} de ${f.os} vuelve(n) a los datos que tenía(n) antes. Los datos que se hayan vuelto a cambiar después no se tocan.`;
+    if (!await confirmar(pregunta, "Deshacer", "peligro")) return;
+    try {
+      const r = await api(`/api/auditoria/${f.id}/deshacer`, { method: "POST" });
+      toast(r.tipo === "padron" ? (r.devueltas ? "Profesional quitado del padrón" : "Ese profesional ya no está en el padrón")
+        : r.tipo === "modificacion" ? `${miles(r.devueltas)} línea(s) volvieron a sus datos anteriores` + (r.omitidas ? ` · ${miles(r.omitidas)} sin cambios para deshacer` : "")
+          : `${miles(r.devueltas)} línea(s) devueltas a Pre-facturación` + (r.omitidas ? ` · ${miles(r.omitidas)} ya no estaban en Facturación` : ""));
+      recargar();
+    } catch (err) { fallo(err); }
   });
   $$("[data-ver]").forEach(b => b.onclick = () => {
     const f = d.filas.find(x => x.id === +b.dataset.ver);
