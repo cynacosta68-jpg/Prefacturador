@@ -146,6 +146,7 @@ function cambiarClave(obligatorio) {
 /* Pantalla de inicio: se elige la obra social y recién ahí aparece el menú estándar. */
 async function iniciar() {
   clearInterval(S.pollBot);
+  fetch("/api/health").then(r => r.json()).then(j => { if (j.version) $("#version").textContent = "Versión " + j.version; }).catch(() => {});
   try { S.me = await api("/api/me"); } catch (e) { return mostrarLogin(); }
   S.os = null; S.modo = null;
   pantalla("inicio");
@@ -169,7 +170,7 @@ async function iniciar() {
     else if (b.dataset.menu === "atencion") abrir(null, "as_panel");
     else toast("Seguimiento de tareas: próximamente…");
   });
-  api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span>`; }).catch(() => {});
+  api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span><span><b>${miles(p.novedades.length)}</b>novedades</span>`; }).catch(() => {});
   $("#tarjetasOS").innerHTML = Object.keys(NOMBRES).filter(k => S.me.obras[k]).map(k => {
     const r = S.me.resumen[k];
     return `<button data-os="${k}"><strong>${NOMBRES[k]}</strong><small>${esc(S.me.obras[k].nombre)}</small>

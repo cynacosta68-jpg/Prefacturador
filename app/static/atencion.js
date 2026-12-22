@@ -2,7 +2,7 @@
 /* Atención al socio. Usa los ayudantes de app.js; todo texto de datos pasa por esc().
    El servidor decide quién puede cargar o modificar: acá solo se ocultan los botones. */
 
-const AS_SECCIONES = [["as_panel", "Panel"], ["as_tickets", "Consultas y reclamos"], ["as_otras", "Otras gestiones"],
+const AS_SECCIONES = [["as_panel", "Panel"], ["as_tickets", "Consultas y reclamos"], ["as_otras", "Otras gestiones"], ["as_padron", "Padrón de profesionales"],
   ["as_config", "Configuración"], ["as_auditoria", "Auditoría"]];
 const asVisibles = () => AS_SECCIONES.filter(([id]) => id === "as_config" ? S.me.atencion_gestiona : id === "as_auditoria" ? S.me.rol === "admin" : true);
 const AS = { bases: null, orden: { k: "inicio", asc: false }, sub: "avisos" };
@@ -12,6 +12,7 @@ const AS_DEF = {
   Reclamo: "Reclamo: disconformidad con un servicio o una gestión, que requiere una solución.",
 };
 const AS_MAX = 5 * 1024 * 1024;
+const ICO_CLIP = `<svg class="ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 7.5 8 12.5a3 3 0 0 1-4.3-4.3l5.6-5.5a2 2 0 0 1 2.9 2.8L6.7 11a1 1 0 0 1-1.5-1.4L10 4.9"/></svg>`;
 
 const asDur = seg => {
   seg = Math.max(0, Math.round(seg || 0));
@@ -49,26 +50,48 @@ VISTAS.as_panel = async () => {
   const mini = (cab, filas, vacio) => filas.length ? `<table class="asMini"><thead><tr>${cab.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${filas.join("")}</tbody></table>` : `<p class="suave">${esc(vacio)}</p>`;
   const filaT = t => `<tr data-ticket="${t.id}" tabindex="0"><td><b>${esc(t.numero)}</b></td><td>${esc(t.profesional)}<small>${esc(t.categoria)}</small></td><td>${asEstado(t)}</td><td class="num">${asDur(t.tardanza_seg)}</td></tr>`;
   const s = p.satisfaccion, maxN = Math.max(1, ...Object.values(s.por_nota));
+  // Barras apiladas: consultas + reclamos por grupo. Sin estilos en línea (CSP): las medidas van como atributos del SVG.
+  const barras = (tit, filas) => {
+    const tope = Math.max(1, ...filas.map(f => f.consultas + f.reclamos)), pc = n => (n / tope * 100).toFixed(2);
+    return `<div class="tarjeta asGraf"><h3>${esc(tit)}</h3>${!filas.length ? `<p class="suave">Todavía no hay tickets.</p>` : `
+      <div class="asLey"><span><i class="sC"></i>Consultas</span><span><i class="sR"></i>Reclamos</span></div>
+      <div class="asBarras" role="table" aria-label="${esc(tit)}">
+        <div class="cab" role="row"><span role="columnheader"></span><span></span><span role="columnheader">Cons.</span><span role="columnheader">Recl.</span><span role="columnheader">Total</span></div>
+        ${filas.map(f => `<div role="row" class="${f.otras ? "otras" : ""}" title="${esc(f.nombre)}: ${miles(f.consultas)} consultas y ${miles(f.reclamos)} reclamos">
+          <span role="rowheader">${esc(f.nombre)}</span>
+          <svg height="14" aria-hidden="true">${f.consultas ? `<rect class="sC" x="0" y="0" height="14" rx="3" width="${pc(f.consultas)}%"/>` : ""}${f.reclamos ? `<rect class="sR" x="${pc(f.consultas)}%" y="0" height="14" rx="3" width="${pc(f.reclamos)}%"/>` : ""}${f.consultas && f.reclamos ? `<rect class="corte" x="${pc(f.consultas)}%" y="0" height="14" width="2"/>` : ""}</svg>
+          <span class="num" role="cell">${miles(f.consultas)}</span><span class="num" role="cell">${miles(f.reclamos)}</span><b class="num" role="cell">${miles(f.consultas + f.reclamos)}</b></div>`).join("")}
+      </div>`}</div>`;
+  };
+  const tipoNov = n => n.tipo === "Reclamo" ? "su reclamo" : "su consulta";
   $("#vista").innerHTML = `${asSoloLectura()}
-    <div class="asTiles">
-      ${tile("Consultas únicas", miles(p.consultas), `contactos en total: ${miles(p.contactos_consultas)}`)}
-      ${tile("Reclamos únicos", miles(p.reclamos), `contactos en total: ${miles(p.contactos_reclamos)}`)}
-      ${tile("Tiempo medio de respuesta", p.cerrados ? asDur(p.respuesta_seg) : "—", `tickets cerrados: ${miles(p.cerrados)}`)}
-      ${tile("Tickets abiertos", miles(p.abiertos), p.vencidos ? `vencidos: ${miles(p.vencidos)}` : "ninguno vencido", p.vencidos ? "mal" : "")}
-      ${tile("Mora de los abiertos", p.abiertos ? asDur(p.mora_seg) : "—", "promedio desde el ingreso")}
-      ${tile("Área más consultada", p.area_top ? esc(p.area_top.area) : "—", p.area_top ? `tickets: ${miles(p.area_top.tickets)}` : "sin tickets", "texto")}
+    ${p.novedades.length ? `<div class="tarjeta bloque asNov"><h3>Novedades <span class="et avi">${p.novedades.length}</span></h3>
+      <ul>${p.novedades.map(n => `<li><button data-ticket="${n.ticket_id}"><b>Novedades sobre ${tipoNov(n)} N° ${esc(n.numero)}</b>
+        <span>${esc(n.persona)} respondió el ${asFecha(n.fecha)} · ${esc(n.profesional)}</span><em>${esc(n.texto)}</em></button></li>`).join("")}</ul></div>` : ""}
+    <div class="asHero">
+      <div class="tarjeta"><h3>Tickets abiertos</h3><div class="asGr">${miles(p.abiertos)}</div>
+        <div class="asSub"><span class="${p.vencidos ? "mal" : ""}"><b>${miles(p.vencidos)}</b>vencidos</span><span class="${p.por_vencer ? "avi" : ""}"><b>${miles(p.por_vencer)}</b>por vencer</span>
+          <span><b>${miles(p.novedades.length)}</b>con novedades</span><span><b>${p.abiertos ? asDur(p.mora_seg) : "—"}</b>mora promedio</span></div></div>
+      <div class="tarjeta"><h3>Ingresos</h3>
+        <div class="asSub"><span><b>${miles(p.consultas)}</b>consultas<small>${miles(p.contactos_consultas)} contactos</small></span><span><b>${miles(p.reclamos)}</b>reclamos<small>${miles(p.contactos_reclamos)} contactos</small></span></div>
+        <p class="suave">Tiempo medio de respuesta: <b>${p.cerrados ? asDur(p.respuesta_seg) : "—"}</b> · ${miles(p.cerrados)} cerrados</p>
+        <p class="suave">Área más consultada: <b>${p.area_top ? esc(p.area_top.area) : "—"}</b>${p.area_top ? ` · ${miles(p.area_top.tickets)} tickets` : ""}</p></div>
+      <div class="tarjeta"><h3>Satisfacción de los profesionales</h3>
+        <div class="asAnillo"><svg width="86" height="86" viewBox="0 0 90 90" role="img" aria-label="${s.promedio ? s.promedio.toFixed(1).replace(".", ",") + " de 5" : "Sin encuestas"}"><circle class="f" cx="45" cy="45" r="34"/>${s.promedio ? `<circle class="v" cx="45" cy="45" r="34" stroke-dasharray="${(s.promedio / 5 * 213.63).toFixed(1)} 213.63" transform="rotate(-90 45 45)"/>` : ""}<text x="45" y="53" text-anchor="middle">${s.promedio ? s.promedio.toFixed(1).replace(".", ",") : "—"}</text></svg>
+          <div>${asEstrellas(s.promedio, true)}<p class="suave">${s.respuestas ? `${miles(s.respuestas)} encuestas respondidas` : "Todavía no hay encuestas respondidas"}</p></div></div>
+        <div class="asDist">${[5, 4, 3, 2, 1].map(n => `<div>${asEstrellas(n)}<progress max="${maxN}" value="${s.por_nota[n] || 0}"></progress><span>${miles(s.por_nota[n] || 0)}</span></div>`).join("")}</div></div>
     </div>
     <div class="asDos">
-      ${caja("Últimos tickets abiertos", mini(["Ticket", "Profesional y tema", "Estatus", "Tardanza"], p.ultimos.map(filaT), "No hay tickets abiertos."))}
+      ${barras("Consultas y reclamos por especialidad", p.por_especialidad)}
+      ${barras("Consultas y reclamos por obra social", p.por_os)}
+    </div>
+    <div class="asDos">
       ${caja("Tickets más vencidos", mini(["Ticket", "Profesional y tema", "Estatus", "Tardanza"], p.mas_vencidos.map(filaT), "No hay tickets vencidos."))}
+      ${caja("Últimos tickets abiertos", mini(["Ticket", "Profesional y tema", "Estatus", "Tardanza"], p.ultimos.map(filaT), "No hay tickets abiertos."))}
       ${caja("Top 5 pendientes por temática y tipo", mini(["Temática", "Tipo", "Tickets"], p.pendientes.map(x => `<tr><td>${esc(x.tema)}</td><td>${esc(x.tipo)}</td><td class="num">${miles(x.tickets)}</td></tr>`), "No hay pendientes."))}
       ${caja("Top 5 áreas con mayor mora", mini(["Área", "Abiertos", "Mora promedio"], p.mora_areas.map(x => `<tr><td>${esc(x.area)}</td><td class="num">${miles(x.abiertos)}</td><td class="num">${asDur(x.seg)}</td></tr>`), "No hay tickets abiertos."))}
-    </div>
-    <div class="tarjeta asSat"><div><h3>Satisfacción de los profesionales</h3>
-      <div class="asNota"><b>${s.promedio ? s.promedio.toFixed(1).replace(".", ",") : "—"}</b>${asEstrellas(s.promedio, true)}</div>
-      <p class="suave">${s.respuestas ? `Encuestas respondidas: ${miles(s.respuestas)}.` : "Todavía no hay encuestas respondidas."} La encuesta llega por mail al cerrar cada ticket.</p></div>
-      <div class="asDist">${[5, 4, 3, 2, 1].map(n => `<div>${asEstrellas(n)}<progress max="${maxN}" value="${s.por_nota[n] || 0}"></progress><span>${miles(s.por_nota[n] || 0)}</span></div>`).join("")}</div></div>`;
-  $$("[data-ticket]").forEach(tr => { tr.onclick = () => asDetalle(+tr.dataset.ticket); tr.onkeydown = e => { if (e.key === "Enter") asDetalle(+tr.dataset.ticket); }; });
+    </div>`;
+  $$("[data-ticket]").forEach(tr => { tr.onclick = () => asDetalle(+tr.dataset.ticket); if (tr.tagName === "TR") tr.onkeydown = e => { if (e.key === "Enter") asDetalle(+tr.dataset.ticket); }; });
 };
 
 /* ───────────── Consultas y reclamos ───────────── */
@@ -80,7 +103,7 @@ VISTAS.as_tickets = async () => {
   const { filas } = await api("/api/atencion/tickets?" + qs({ tipo: F.tipo, estatus: F.estatus, area: F.area, desde: F.desde, hasta: F.hasta, q: F.q }));
   const o = AS.orden, cmp = (a, b) => (typeof a[o.k] === "number" ? a[o.k] - b[o.k] : String(a[o.k] ?? "").localeCompare(String(b[o.k] ?? ""), "es", { numeric: true })) * (o.asc ? 1 : -1);
   filas.sort(cmp);
-  const cols = [{ k: "numero", t: "Ticket" }, { k: "tipo", t: "Tipo" }, { k: "estatus", t: "Estatus", f: asEstado },
+  const cols = [{ k: "numero", t: "Ticket" }, { k: "tipo", t: "Tipo" }, { k: "estatus", t: "Estatus", f: t => asEstado(t) + (t.novedad ? ` <span class="et avi">Novedad</span>` : "") },
     { k: "profesional", t: "Profesional", f: t => `${esc(t.cuenta)} · ${esc(t.profesional)}` }, { k: "os", t: "Obra social" }, { k: "categoria", t: "Categoría" },
     { k: "area", t: "Área referente" }, { k: "inicio", t: "Inicio", f: t => asFecha(t.inicio) }, { k: "tardanza_seg", t: "Tardanza", num: true, f: t => asDur(t.tardanza_seg) },
     { k: "veces", t: "Veces", num: true }];
@@ -129,7 +152,8 @@ function asFormTicket(tipo, t) {
       <label class="ancha">Categoría<select name="categoria">${asOpc(B.categorias.map(c => c.nombre), t ? t.categoria : "", "Elegí…")}</select></label>
       <label>Área referente<input id="tArea" disabled value="${esc(t ? t.area : "")}"></label>
       <label class="ancha"><span id="tDescRot">Descripción</span><textarea name="descripcion" rows="3" maxlength="1000">${esc(t ? t.descripcion : "")}</textarea></label>
-    </div>${AS_PIE(t ? "Guardar cambios" : "Cargar " + tipo.toLowerCase(), !!t)}</form>`);
+      ${t ? "" : `<label class="ancha">Archivos adjuntos (opcional · hasta 3 · PDF, PNG, JPG, Excel o Word · 5 MB cada uno)<input type="file" name="archivos" multiple accept=".pdf,.png,.jpg,.jpeg,.xlsx,.docx"></label>`}
+    </div>${t ? "" : `<p class="suave">Si después derivás el ticket a una persona, estos archivos le llegan adjuntos en el mail.</p>`}${AS_PIE(t ? "Guardar cambios" : "Cargar " + tipo.toLowerCase(), !!t)}</form>`);
   const f = $("#fT");
   const auto = () => {
     const p = asProf(f.prof.value), o = B.obras.find(x => x.nombre === f.os.value), c = B.categorias.find(x => x.nombre === f.categoria.value);
@@ -147,7 +171,11 @@ function asFormTicket(tipo, t) {
     if (d.origen === B.origenes[3] && !d.descripcion.trim()) throw new Error("La descripción es obligatoria cuando el origen es una derivación.");
     const cuerpo = { tipo, cuenta: p.cuenta, os: d.os, origen: d.origen, categoria: d.categoria, descripcion: d.descripcion };
     if (t) { await api("/api/atencion/tickets/" + t.id, { method: "PUT", json: cuerpo }); toast("Datos modificados"); asRecargar(); return asDetalle(t.id); }
-    const r = await api("/api/atencion/tickets", { json: cuerpo });
+    const arch = [...f.archivos.files];
+    asRevisarAdjuntos(arch);
+    const fd = new FormData();
+    Object.entries(cuerpo).forEach(([k, v]) => fd.append(k, v)); arch.forEach(x => fd.append("archivos", x));
+    const r = await api("/api/atencion/tickets", { method: "POST", body: fd });
     toast(r.reiteracion ? `Ese profesional ya tenía abierto el ticket ${r.numero} por el mismo tema: se sumó como contacto n.º ${r.veces}, sin crear otro.` : `Se cargó el ticket ${r.numero}`);
     asRecargar();
     asDetalle(r.id);
@@ -159,24 +187,37 @@ async function asDetalle(id) {
   try { t = await api("/api/atencion/tickets/" + id); if (!AS.bases) await asBases(); } catch (e) { return fallo(e); }
   const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
   const edita = asPuede() && t.abierto;
+  if (t.novedades && asPuede()) api(`/api/atencion/tickets/${t.id}/novedades/leer`, { method: "POST" }).then(() => { if (S.sec === "as_panel" || S.sec === "as_tickets") asRecargar(); }).catch(() => {});
   modal(`<div class="asCab"><h3>${esc(t.tipo)} ${esc(t.numero)}</h3>${asEstado(t)}${t.veces > 1 ? ` <span class="et avi">${t.veces} contactos</span>` : ""}</div>
     <dl class="detalleFila">
       ${dato("Profesional", t.cuenta + " · " + t.profesional)}${dato("Especialidad", t.especialidad)}${dato("Obra social", t.os)}${dato("Referente de la obra social", t.ref_os)}
       ${dato("Origen", t.origen)}${dato("Categoría", t.categoria)}${dato("Área referente", t.area)}${dato("Derivado a", t.deriv_area ? t.deriv_area + (t.deriv_persona ? " · " + t.deriv_persona : "") : "")}
       ${dato("Inicio", asFecha(t.inicio))}${dato("Fin", asFecha(t.fin))}${dato("Tardanza", asDur(t.tardanza_seg) + ` (${asDur(t.habil_seg)} hábiles)`)}${dato("Cargado por", t.creado_por)}
     </dl>
+    ${t.novedades ? `<div class="aviso">Hay ${t.novedades === 1 ? "una respuesta nueva" : t.novedades + " respuestas nuevas"} del área derivada: está en «Acciones realizadas».</div>` : ""}
+    ${t.espera_respuesta ? `<p class="suave">${esc(t.resp_persona)} puede responder desde el botón «Responder aquí» del mail de derivación; la respuesta aparece acá como una acción.</p>` : ""}
     ${t.descripcion ? `<p class="asTexto"><b>Descripción.</b> ${esc(t.descripcion)}</p>` : ""}
+    ${t.adjuntos.length ? `<div class="asTexto"><b>Archivos adjuntos.</b> <span class="asAdj enLin">${t.adjuntos.map(x => `<button class="btn mini" data-adj="${x.id}" title="Descargar">${ICO_CLIP}${esc(x.nombre)} · ${asTam(x.bytes)}</button>`).join("")}</span></div>` : ""}
     ${t.respuesta ? `<p class="asTexto"><b>Respuesta al profesional.</b> ${esc(t.respuesta)}</p>` : ""}
+    ${t.enviados_al_prof.length ? `<p class="asTexto"><b>Archivos enviados al profesional.</b> ${esc(t.enviados_al_prof.join(", "))}</p>` : ""}
     ${t.tiene_evidencia ? `<p class="asTexto"><b>Evidencia.</b> <button class="btn mini" id="asEvi">Descargar ${esc(t.evidencia_nombre)}</button></p>` : ""}
-    ${t.estatus === "Cerrado" ? `<p class="asTexto"><b>Satisfacción.</b> ${t.fb_nota ? `${asEstrellas(t.fb_nota)} ${t.fb_nota} de 5${t.fb_comentario ? " · «" + esc(t.fb_comentario) + "»" : ""}` : t.mail_cierre === "enviado" ? "Encuesta enviada, todavía sin responder." : t.mail_cierre === "sin mail válido" ? "No se envió la encuesta: el profesional no tiene un mail válido." : "El mail con la encuesta todavía no salió (" + esc(t.mail_cierre || "pendiente") + ")."}</p>` : ""}
+    ${t.estatus === "Cerrado" ? `<p class="asTexto"><b>Satisfacción.</b> ${t.fb_nota ? `${asEstrellas(t.fb_nota)} ${t.fb_nota} de 5${t.fb_comentario ? " · «" + esc(t.fb_comentario) + "»" : ""}` : t.mail_cierre === "enviado" ? "Encuesta enviada, todavía sin responder." : t.mail_cierre === "sin mail válido" ? "No se envió la encuesta: el profesional no tiene un mail válido." : "El mail con la encuesta todavía no salió (" + esc(t.mail_cierre || "pendiente") + ")."}${asPuede() && !t.fb_nota && t.mail_ok && AS.bases.mail_configurado && ["sin configurar", "error"].includes(t.mail_cierre) ? ` <button class="btn mini" id="asReenviar">Reenviar mail de cierre</button>` : ""}</p>` : ""}
     ${edita ? `<div class="fila asAcc"><button class="btn" id="asMod">Modificar datos</button><button class="btn" id="asDer">Derivar</button><button class="btn" id="asAcc">Registrar acción</button><button class="btn ok" id="asFin">Finalizar ticket</button></div>` : ""}
     <h3>Acciones realizadas</h3>
-    ${t.acciones.length ? `<ul class="asLista">${t.acciones.map(a => `<li><span>${asFecha(a.fecha)} · ${esc(a.usuario)}${a.editada ? ` · <em>modificada el ${asFecha(a.editada)}</em>` : ""}</span><p>${esc(a.texto)}</p>${edita ? `<button class="btn mini ico-solo" data-acc="${a.id}" title="Corregir el texto" aria-label="Corregir el texto">${ICO_LAPIZ}</button>` : ""}</li>`).join("")}</ul>` : `<p class="suave">Todavía no se registraron acciones.</p>`}
+    ${t.acciones.length ? `<ul class="asLista">${t.acciones.map(a => `<li class="${a.origen === "area" ? "delArea" : ""}"><span>${asFecha(a.fecha)} · ${esc(a.usuario)}${a.origen === "area" ? ` · <b>respuesta del área</b>` : ""}${a.editada ? ` · <em>modificada el ${asFecha(a.editada)}</em>` : ""}</span><p>${esc(a.texto)}</p>${a.adjuntos.length ? `<div class="asAdj">${a.adjuntos.map(x => `<button class="btn mini" data-adj="${x.id}" title="Descargar">${ICO_CLIP}${esc(x.nombre)} · ${asTam(x.bytes)}</button>`).join("")}</div>` : ""}${edita && a.origen !== "area" ? `<button class="btn mini ico-solo" data-acc="${a.id}" title="Corregir el texto" aria-label="Corregir el texto">${ICO_LAPIZ}</button>` : ""}</li>`).join("")}</ul>` : `<p class="suave">Todavía no se registraron acciones.</p>`}
     <h3>Trazabilidad</h3>
     <ol class="asTraza">${t.eventos.map(e => `<li><b>${esc(e.tipo)}</b><span>${asFecha(e.fecha)} · ${esc(e.usuario)}</span><p>${esc(e.detalle)}</p></li>`).join("")}</ol>
     <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
   if ($("#asEvi")) $("#asEvi").onclick = async () => {
     try { const r = await api(`/api/atencion/tickets/${t.id}/evidencia`, { crudo: true }); descargarBlob(await r.blob(), t.evidencia_nombre); } catch (e) { fallo(e); }
+  };
+  $$("[data-adj]").forEach(b => b.onclick = async () => {
+    const x = [...t.adjuntos, ...t.acciones.flatMap(a => a.adjuntos)].find(y => y.id === +b.dataset.adj);
+    try { const r = await api("/api/atencion/adjuntos/" + x.id, { crudo: true }); descargarBlob(await r.blob(), x.nombre); } catch (e) { fallo(e); }
+  });
+  if ($("#asReenviar")) $("#asReenviar").onclick = async e => {
+    e.target.disabled = true;
+    try { await api(`/api/atencion/tickets/${t.id}/reenviar`, { method: "POST" }); toast("Mail en camino: en unos segundos figura el resultado en la trazabilidad"); setTimeout(() => asDetalle(t.id), 4000); } catch (err) { fallo(err); e.target.disabled = false; }
   };
   if (!edita) return;
   $("#asMod").onclick = () => asFormTicket(t.tipo, t);
@@ -193,7 +234,7 @@ function asFormDerivar(t) {
       <label>¿Precisa derivación?<select name="derivar"><option value="si">Sí, derivar</option><option value="no">No precisa derivación</option></select></label>
       <label>Área<select name="area">${asOpc(Object.keys(areas), t.deriv_area || t.area)}</select></label>
       <label>Persona (opcional)<select name="persona"></select></label>
-    </div>${AS_PIE("Guardar", true)}</form>`);
+    </div><p class="suave">Si elegís una persona, le llega un mail con los datos del ticket, con copia al jefe o coordinador de esa área. Desde ese mail puede responder y la respuesta queda en el ticket.</p>${AS_PIE("Guardar", true)}</form>`);
   const f = $("#fD");
   const personas = () => { f.persona.innerHTML = `<option value="">Toda el área</option>` + (areas[f.area.value] || []).map(p => `<option value="${esc(p.nombre)}" ${p.nombre === t.deriv_persona ? "selected" : ""}>${esc(p.nombre)}${p.cargo ? " · " + esc(p.cargo) : ""}</option>`).join(""); };
   const estado = () => { f.area.disabled = f.persona.disabled = f.derivar.value === "no"; };
@@ -201,19 +242,37 @@ function asFormDerivar(t) {
   $("#asVolver").onclick = () => asDetalle(t.id);
   asEnvio(f, async d => {
     const r = await api(`/api/atencion/tickets/${t.id}/derivar`, { json: { derivar: d.derivar === "si", area: d.area, persona: d.persona } });
-    toast(d.derivar === "si" ? `Derivado a ${r.area}` : "Sin derivación: el estatus no cambia");
+    toast(d.derivar !== "si" ? "Sin derivación: el estatus no cambia" : `Derivado a ${r.area}` + (r.aviso === "enviado" ? ` · se avisa por mail a ${r.persona}` : r.aviso === "sin mail" ? ` · ${r.persona} no tiene mail cargado: avisale por otro medio` : ""), r.aviso === "sin mail");
     asRecargar(); asDetalle(t.id);
   });
 }
 
+function asRevisarAdjuntos(arch) {
+  if (arch.length > 3) throw new Error("Se pueden adjuntar hasta 3 archivos por vez.");
+  arch.forEach(x => {
+    if (!/\.(pdf|png|jpe?g|xlsx|docx)$/i.test(x.name)) throw new Error(`«${x.name}»: solo se aceptan archivos PDF, PNG, JPG, Excel (.xlsx) o Word (.docx).`);
+    if (x.size > AS_MAX) throw new Error(`«${x.name}» supera los 5 MB.`);
+  });
+}
+const asTam = b => b >= 1048576 ? (b / 1048576).toFixed(1).replace(".", ",") + " MB" : Math.max(1, Math.round(b / 1024)) + " KB";
+
 function asFormAccion(t, a) {
   modal(`<h3>${a ? "Corregir acción" : "Registrar acción"} · ${esc(t.numero)}</h3>
     <p class="suave">${a ? "La fecha original no cambia y el texto anterior queda en la trazabilidad." : "La fecha y la hora las pone el sistema. Las acciones no se pueden eliminar."}</p>
-    <form id="fA"><label>Detalle de la acción<textarea name="texto" rows="4" maxlength="1000" required>${esc(a ? a.texto : "")}</textarea></label>${AS_PIE("Guardar", true)}</form>`);
+    <form id="fA"><label>Detalle de la acción<textarea name="texto" rows="4" maxlength="1000" required>${esc(a ? a.texto : "")}</textarea></label>
+      ${a ? "" : `<label class="asSep">Archivos adjuntos (opcional · hasta 3 · PDF, PNG, JPG, Excel o Word · 5 MB cada uno)<input type="file" name="archivos" multiple accept=".pdf,.png,.jpg,.jpeg,.xlsx,.docx"></label>`}
+      ${AS_PIE("Guardar", true)}</form>`);
   $("#asVolver").onclick = () => asDetalle(t.id);
   asEnvio($("#fA"), async d => {
     if (d.texto.trim().length < 5) throw new Error("Detallá la acción (al menos 5 caracteres).");
-    await api(a ? "/api/atencion/acciones/" + a.id : `/api/atencion/tickets/${t.id}/acciones`, { method: a ? "PUT" : "POST", json: { texto: d.texto } });
+    if (a) await api("/api/atencion/acciones/" + a.id, { method: "PUT", json: { texto: d.texto } });
+    else {
+      const arch = [...$("#fA").archivos.files];
+      asRevisarAdjuntos(arch);
+      const fd = new FormData();
+      fd.append("texto", d.texto); arch.forEach(x => fd.append("archivos", x));
+      await api(`/api/atencion/tickets/${t.id}/acciones`, { method: "POST", body: fd });
+    }
     toast(a ? "Acción corregida" : "Acción registrada: el ticket queda En tratamiento");
     asRecargar(); asDetalle(t.id);
   });
@@ -223,11 +282,17 @@ function asFormCerrar(t) {
   const mail = !t.mail_ok ? `<div class="aviso">El profesional no tiene un mail válido en la base: se cierra igual, pero no recibirá el aviso ni la encuesta.</div>`
     : AS.bases.mail_configurado ? `<div class="aviso info">Al cerrar se envía un mail al profesional con la respuesta y la encuesta de satisfacción (1 a 5).</div>`
       : `<div class="aviso">El envío de mails todavía no está configurado en el servidor: el ticket se cierra y el mail queda anotado como no enviado.</div>`;
+  const todos = [...t.adjuntos.map(x => ({ ...x, de: "cargado con " + (t.tipo === "Consulta" ? "la consulta" : "el reclamo") })),
+    ...t.acciones.flatMap(a => a.adjuntos.map(x => ({ ...x, de: a.origen === "area" ? "respuesta de " + a.usuario : "acción de " + a.usuario })))];
   modal(`<h3>Finalizar ${esc(t.numero)}</h3>${mail}
     <form id="fC"><div class="rejilla">
       <label class="ancha">Respuesta dada al profesional<textarea name="respuesta" rows="4" maxlength="2000" required></textarea></label>
       <label class="ancha">Evidencia (PDF, PNG o JPG, hasta 5 MB)<input type="file" name="evidencia" accept=".pdf,.png,.jpg,.jpeg" required></label>
     </div>
+    ${t.mail_ok ? `<fieldset class="asEnv"><legend>Archivos para enviar al profesional junto con la respuesta (opcional)</legend>
+      ${todos.map(x => `<label class="enLinea sinMargen"><input type="checkbox" name="enviar" value="${x.id}"> ${esc(x.nombre)} · ${asTam(x.bytes)} <span class="suave">· ${esc(x.de)}</span></label>`).join("")}
+      <label class="enLinea sinMargen"><input type="checkbox" name="enviar_evidencia" value="si"> La evidencia que adjuntás arriba</label>
+      <p class="suave">Solo viaja lo que marques. Revisá que no sean archivos de uso interno.</p></fieldset>` : ""}
     <label class="enLinea sinMargen"><input type="checkbox" name="confirmado" value="si"> El interesado confirmó que recibió la respuesta</label>
     ${AS_PIE("Finalizar ticket", true)}</form>`);
   $("#asVolver").onclick = () => asDetalle(t.id);
@@ -241,6 +306,9 @@ function asFormCerrar(t) {
     if (!f.confirmado.checked) throw new Error("Marcá que el interesado confirmó la recepción.");
     const fd = new FormData();
     fd.append("respuesta", f.respuesta.value); fd.append("confirmado", "si"); fd.append("evidencia", arch);
+    const env = $$("[name=enviar]:checked", f).map(x => x.value), conEvi = !!(f.enviar_evidencia && f.enviar_evidencia.checked);
+    if (env.length + conEvi > 5) throw new Error("Se pueden enviar al profesional hasta 5 archivos.");
+    fd.append("enviar", env.join(",")); if (conEvi) fd.append("enviar_evidencia", "si");
     const r = await api(`/api/atencion/tickets/${t.id}/cerrar`, { method: "POST", body: fd });
     toast(`Ticket ${r.numero} cerrado` + (r.mail ? "" : " · sin mail al profesional"));
     asRecargar(); asDetalle(t.id);
@@ -265,10 +333,13 @@ VISTAS.as_otras = async () => {
       { k: "inicio", t: "Inicio", f: a => asFecha(a.inicio) }, { k: "fin", t: "Fin", f: a => a.fin ? asFecha(a.fin) : `<span class="et info">En curso</span>` }], av.filas,
     { vacio: "Todavía no hay avisos.", acciones: a => !a.fin && asPuede() ? `<button class="btn mini" data-finav="${a.id}">Finalizar</button>` : "" });
   } else if (AS.sub === "dev") {
-    cuerpo = `<div class="barra">${asPuede() ? `<button class="btn primario" id="asND">+ Nueva devolución</button>` : ""}</div>` + tabla(colsDev, abiertas,
+    AS.devSel = new Set([...(AS.devSel || [])].filter(id => abiertas.some(d => d.id === id)));
+    const selCol = asPuede() ? [{ k: "sel", t: "", f: d => `<input type="checkbox" data-devsel="${d.id}" aria-label="Tildar ${esc(d.numero)}" ${AS.devSel.has(d.id) ? "checked" : ""}>` }] : [];
+    cuerpo = `<div class="barra">${asPuede() ? `<button class="btn primario" id="asND">+ Nueva devolución</button>
+      ${abiertas.length ? `<label class="enLinea sinMargen"><input type="checkbox" id="devTodas"> Tildar todas</label><button class="btn ok" id="devRet" disabled>Registrar retiro</button>` : ""}` : ""}</div>` + tabla([...selCol, ...colsDev], abiertas,
       { vacio: "No hay devoluciones en curso.", acciones: d => `<button class="btn mini" data-dev="${d.id}">Ver</button>` });
   } else {
-    cuerpo = tabla([...colsDev, { k: "retiro", t: "Retiro", f: d => asFecha(d.retiro) }], hist, { vacio: "Todavía no hay devoluciones cerradas.", acciones: d => `<button class="btn mini" data-dev="${d.id}">Ver</button>` });
+    cuerpo = tabla([...colsDev, { k: "retiro", t: "Retiro", f: d => asFecha(d.retiro) }, { k: "retira_nombre", t: "Retiró", f: d => d.retira_nombre ? `${esc(d.retira_nombre)}<small>${esc(d.retira_mail)}</small>` : "—" }], hist, { vacio: "Todavía no hay devoluciones cerradas.", acciones: d => `<button class="btn mini" data-dev="${d.id}">Ver</button>` });
   }
   $("#vista").innerHTML = `${asSoloLectura()}${asSinBase()}<div class="asPest" role="tablist">${pest.map(([id, n]) => `<button role="tab" aria-selected="${id === AS.sub}" data-sub="${id}" class="${id === AS.sub ? "activo" : ""}">${esc(n)}</button>`).join("")}</div>${cuerpo}`;
   $$("[data-sub]").forEach(b => b.onclick = () => { AS.sub = b.dataset.sub; asRecargar(); });
@@ -278,6 +349,13 @@ VISTAS.as_otras = async () => {
     try { await api(`/api/atencion/avisos/${a.id}/finalizar`, { method: "POST" }); toast("Aviso finalizado"); asRecargar(); } catch (e) { fallo(e); }
   });
   $$("[data-dev]").forEach(b => b.onclick = () => asVerDev(dv.filas.find(d => d.id === +b.dataset.dev)));
+  if ($("#devRet")) {
+    const pintar = () => { const n = AS.devSel.size; $("#devRet").disabled = !n; $("#devRet").textContent = n ? `Registrar retiro (${n})` : "Registrar retiro"; $("#devTodas").checked = n > 0 && n === abiertas.length; };
+    $$("[data-devsel]").forEach(c => c.onchange = () => { c.checked ? AS.devSel.add(+c.dataset.devsel) : AS.devSel.delete(+c.dataset.devsel); pintar(); });
+    $("#devTodas").onchange = e => { AS.devSel = new Set(e.target.checked ? abiertas.map(d => d.id) : []); $$("[data-devsel]").forEach(c => c.checked = e.target.checked); pintar(); };
+    $("#devRet").onclick = () => asFormRetiro(abiertas.filter(d => AS.devSel.has(d.id)));
+    pintar();
+  }
   $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { const d = AS.sub !== "avisos" && dv.filas.find(x => x.id === +tr.dataset.id); if (d) asVerDev(d); });
   if ($("#asNA")) $("#asNA").onclick = asFormAviso;
   if ($("#asND")) $("#asND").onclick = asFormDev;
@@ -328,26 +406,132 @@ function asFormDev() {
   });
 }
 
+// Cierra una o varias devoluciones: fecha de retiro + nombre y mail de quien retira (obligatorios, quedan como constancia).
+function asFormRetiro(devs, volver) {
+  const hoy = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10), min = devs.map(d => d.solicitud.slice(0, 10)).sort().pop();
+  modal(`<h3>Registrar retiro${devs.length > 1 ? ` de ${devs.length} devoluciones` : ` · ${esc(devs[0].numero)}`}</h3>
+    <p class="suave">Quedan cerradas y pasan al historial, con la constancia de cuándo y quién retiró.</p>
+    <ul class="asRet">${devs.map(d => `<li><b>${esc(d.numero)}</b> ${esc(d.cuenta)} · ${esc(d.profesional)} <span class="suave">· ${esc(d.os)} · ${esc(d.periodo)}</span></li>`).join("")}</ul>
+    <form id="fRet" novalidate><div class="rejilla">
+      <label>Fecha de retiro<input type="date" name="fecha" value="${hoy}" max="${hoy}" min="${min}" required></label>
+      <label>Nombre y apellido de quien retira<input name="nombre" maxlength="120" autocomplete="off" required></label>
+      <label>Mail de quien retira<input type="email" name="mail" maxlength="160" autocomplete="off" required></label>
+    </div>${AS_PIE("Registrar retiro", !!volver)}</form>`);
+  if (volver) $("#asVolver").onclick = volver;
+  asEnvio($("#fRet"), async x => {
+    if (!x.fecha || x.fecha > hoy || x.fecha < min) throw new Error("La fecha de retiro no puede ser futura ni anterior a la solicitud.");
+    if (x.nombre.trim().length < 3) throw new Error("Indicá el nombre y apellido de quien retira.");
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(x.mail.trim())) throw new Error("Indicá un mail válido de quien retira.");
+    const r = await api("/api/atencion/devoluciones/retiro", { json: { ids: devs.map(d => d.id), fecha: x.fecha, nombre: x.nombre, mail: x.mail } });
+    AS.devSel = new Set(); cerrarModal();
+    toast(r.numeros.length > 1 ? `${r.numeros.length} devoluciones cerradas: pasan al historial` : "Devolución cerrada: pasa al historial"); asRecargar();
+  });
+}
+
 function asVerDev(d) {
   const edita = asPuede() && !d.retiro, hoy = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
   modal(`<div class="asCab"><h3>Devolución ${esc(d.numero)}</h3>${d.retiro ? `<span class="et ok">Retirada</span>` : `<span class="et info">En curso</span>`}</div>
     <dl class="detalleFila">${dato("Profesional", d.cuenta + " · " + d.profesional)}${dato("Obra social", d.os)}${dato("Período", d.periodo)}
-      ${dato("Solicitud", asFecha(d.solicitud))}${dato("Retiro", asFecha(d.retiro))}${dato("Cargada por", d.creado_por)}</dl>
+      ${dato("Solicitud", asFecha(d.solicitud))}${dato("Retiro", asFecha(d.retiro))}${dato("Cargada por", d.creado_por)}
+      ${d.retiro ? dato("Retiró", d.retira_nombre) + dato("Mail de quien retiró", d.retira_mail) + dato("Retiro registrado por", d.cerrado_por + (d.retiro_registrado ? " · " + asFecha(d.retiro_registrado) : "")) : ""}</dl>
     <p class="asTexto"><b>Motivo.</b> ${esc(d.motivo)}</p>
     <h3>Gestiones</h3>
     ${d.gestiones.length ? `<ul class="asLista">${d.gestiones.map(g => `<li><span>${asFecha(g.fecha)} · ${esc(g.usuario)}</span><p>${esc(g.texto)}</p></li>`).join("")}</ul>` : `<p class="suave">Sin gestiones registradas.</p>`}
     ${edita ? `<form id="fG" class="asEnLinea"><label>Nueva gestión (la fecha la pone el sistema)<textarea name="texto" rows="2" maxlength="1000" required></textarea></label><button class="btn primario">Agregar gestión</button></form>
-      <form id="fR" class="asEnLinea"><label>Fecha de retiro (cierra la devolución)<input type="date" name="fecha" max="${hoy}" min="${d.solicitud.slice(0, 10)}" required></label><button class="btn ok">Registrar retiro</button></form>` : ""}
+      <p><button type="button" class="btn ok" id="devUno">Registrar retiro…</button> <span class="suave">Pide la fecha y el nombre y mail de quien retira.</span></p>` : ""}
     <p id="asErr" class="error" role="alert"></p><div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
   if (!edita) return;
   const otra = async () => { await asRecargar(); const n = (await api("/api/atencion/devoluciones")).filas.find(x => x.id === d.id); if (n) asVerDev(n); };
   asEnvio($("#fG"), async x => { await api(`/api/atencion/devoluciones/${d.id}/gestiones`, { json: { texto: x.texto } }); toast("Gestión agregada"); await otra(); });
-  asEnvio($("#fR"), async x => {
-    if (x.fecha > hoy || x.fecha < d.solicitud.slice(0, 10)) throw new Error("La fecha de retiro no puede ser futura ni anterior a la solicitud.");
-    await api(`/api/atencion/devoluciones/${d.id}/retiro`, { json: { fecha: x.fecha } }); toast("Devolución cerrada: pasa al historial"); cerrarModal(); asRecargar();
-  });
+  $("#devUno").onclick = () => asFormRetiro([d], () => asVerDev(d));
 }
+
+/* ───────────── Padrón de profesionales ───────────── */
+
+VISTAS.as_padron = async () => {
+  $("#subtitulo").textContent = "Base de profesionales de Atención al socio: de acá salen el mail del aviso de cierre y los datos de cada ticket.";
+  const F = S.filtros;
+  const d = await api("/api/atencion/profesionales?" + qs({ q: F.q }));
+  const filas = F.sinMail ? d.filas.filter(p => !p.mail_ok) : d.filas;
+  $("#vista").innerHTML = `${asSoloLectura()}
+    <div id="asArca"></div>
+    <div class="barra">
+      <label>Buscar<input id="q" value="${esc(F.q || "")}" placeholder="Cuenta, nombre, CUIT, mail, especialidad…"></label>
+      <label class="enLinea"><input type="checkbox" id="pSin" ${F.sinMail ? "checked" : ""}> Solo sin mail válido</label>
+      <span class="suave">${miles(filas.length)} profesionales</span><span class="sep"></span>
+      ${asPuede() ? `<button class="btn primario" id="pNuevo">+ Profesional</button>
+        <button class="btn" id="pArca" ${d.arca ? "" : "disabled"} title="${d.arca ? "Consulta en ARCA, a través de Arcanum, a todos los profesionales con CUIT" : "La conexión con ARCA (Arcanum) no está configurada en el servidor"}">Actualizar datos fiscales (Arcanum)</button>` : ""}
+      <a class="btn" href="/api/atencion/profesionales/exportar">Exportar Excel</a></div>
+    ${tabla([{ k: "cuenta", t: "Cuenta" }, { k: "nombre", t: "Profesional" }, { k: "cuit", t: "CUIT" },
+      { k: "resp_fiscal", t: "Resp. fiscal", f: p => esc(p.resp_fiscal || "") + (p.cat_monotributo ? ` <span class="et info">Cat. ${esc(p.cat_monotributo)}</span>` : "") },
+      { k: "arca_estado", t: "Estado en ARCA", f: p => p.arca_estado ? `<span class="et ${p.arca_estado.toUpperCase() === "ACTIVO" ? "ok" : "avi"}">${esc(p.arca_estado)}</span>` : "" },
+      { k: "arca_fecha", t: "Consultado", f: p => asFecha((p.arca_fecha || "").slice(0, 10)) },
+      { k: "mail", t: "Mail", f: p => p.mail_ok ? esc(p.mail) : `<span class="et avi">${p.mail ? "No válido" : "Falta"}</span> ${esc(p.mail || "")}` },
+      { k: "telefono", t: "Teléfono" }, { k: "especialidad", t: "Especialidad" }, { k: "arancel", t: "Arancel" }, { k: "perfil", t: "Perfil" }], filas,
+    { vacio: F.q || F.sinMail ? "Ningún profesional coincide con la búsqueda." : "Todavía no hay profesionales: importá el Excel desde Configuración o agregalos de a uno.",
+      acciones: p => asPuede() ? `<button class="btn mini ico-solo" data-prof="${p.id}" title="Modificar" aria-label="Modificar">${ICO_LAPIZ}</button>` : "" })}`;
+  $("#q").oninput = conDemora(e => { F.q = e.target.value; VISTAS.as_padron().then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fallo); });
+  $("#pSin").onchange = e => { F.sinMail = e.target.checked; asRecargar(); };
+  const form = p => {
+    const c = (rot, k, extra = "") => `<label>${rot}<input name="${k}" value="${esc(p ? p[k] || "" : "")}" ${extra}></label>`;
+    modal(`<h3>${p ? "Modificar profesional" : "Nuevo profesional"}</h3>
+      <p class="suave">Cada cambio queda en la auditoría con el dato anterior y el nuevo.${p ? " Si cambiás cuenta, nombre o especialidad, se actualizan también sus tickets abiertos." : ""}</p>
+      <form id="fPr" novalidate><div class="rejilla">
+        ${c("Cuenta", "cuenta", `maxlength="20" required`)}<label class="ancha">Nombre<input name="nombre" maxlength="160" required value="${esc(p ? p.nombre : "")}"></label>
+        ${c("CUIT (11 dígitos)", "cuit", `maxlength="13" inputmode="numeric"`)}
+        <label>Responsabilidad fiscal<select name="resp_fiscal">${asOpc([...new Set(["Monotributo", "Responsable Inscripto", "Exento", p && p.resp_fiscal].filter(Boolean))], p ? p.resp_fiscal : "", "Sin dato")}</select></label>
+        ${p && d.arca ? `<div class="asCampoBtn"><button type="button" class="btn" id="pArcaUno">Consultar en ARCA</button></div>` : ""}
+        ${c("Mail", "mail", `type="email" maxlength="200"`)}${c("Teléfono", "telefono", `maxlength="60"`)}
+        ${c("Especialidad", "especialidad", `maxlength="120"`)}${c("Arancel", "arancel", `maxlength="10"`)}${c("Perfil", "perfil", `maxlength="60"`)}
+      </div><p id="pArcaRes" class="suave" role="status"></p>${AS_PIE("Guardar")}</form>`);
+    const f = $("#fPr");
+    if ($("#pArcaUno")) $("#pArcaUno").onclick = async e => {
+      e.target.disabled = true; $("#pArcaRes").textContent = "Consultando en ARCA…";
+      try {
+        const r = await api(`/api/atencion/profesionales/${p.id}/arca`, { method: "POST" });
+        if (r.resp_fiscal) { if (![...f.resp_fiscal.options].some(o => o.value === r.resp_fiscal)) f.resp_fiscal.add(new Option(r.resp_fiscal)); f.resp_fiscal.value = r.resp_fiscal; }
+        $("#pArcaRes").textContent = `ARCA: ${r.razon_social || "sin nombre"} · ${r.resp_fiscal || "no informa condición frente al IVA"}${r.categoria_monotributo ? " · categoría " + r.categoria_monotributo : ""}${r.estado ? " · clave " + r.estado : ""}${r.observacion ? " · " + r.observacion : ""}. ${r.cambio ? "Se guardó la nueva responsabilidad fiscal." : "Datos fiscales guardados."}`;
+        p.resp_fiscal = r.resp_fiscal || p.resp_fiscal;
+        asRecargar();
+      } catch (err) { $("#pArcaRes").textContent = err.message; }
+      e.target.disabled = false;
+    };
+    asEnvio(f, async x => {
+      await api(p ? "/api/atencion/profesionales/" + p.id : "/api/atencion/profesionales", { method: p ? "PUT" : "POST", json: x });
+      cerrarModal(); toast(p ? "Profesional modificado" : "Profesional agregado"); AS.bases = null; asRecargar();
+    });
+  };
+  if ($("#pNuevo")) $("#pNuevo").onclick = () => form(null);
+  $$("[data-prof]").forEach(b => b.onclick = () => form(d.filas.find(p => p.id === +b.dataset.prof)));
+  // Actualización masiva desde ARCA: corre en el servidor y acá se muestra el avance
+  const lista = (tit, xs, f) => xs.length ? `<details><summary>${esc(tit)}</summary><ul>${xs.map(x => `<li>${f(x)}</li>`).join("")}</ul></details>` : "";
+  const seguir = async () => {
+    let job;
+    try { job = (await api("/api/atencion/profesionales/arca")).job; } catch (e) { return; }
+    const caja = $("#asArca");
+    if (!job || !caja || S.sec !== "as_padron") return;
+    if (job.estado === "corriendo") {
+      caja.innerHTML = `<div class="aviso info" role="status"><span class="girando" aria-hidden="true"></span>Consultando en ARCA: ${miles(job.hechos)} de ${miles(job.total)} profesionales…<progress class="asProg" max="${job.total || 1}" value="${job.hechos}"></progress></div>`;
+      if ($("#pArca")) $("#pArca").disabled = true;
+      S.pollBot = setTimeout(seguir, 2000);
+      return;
+    }
+    caja.innerHTML = `<div class="aviso ${job.estado === "error" ? "mal" : "ok"}">${job.estado === "error" ? "La actualización desde ARCA se interrumpió: " + esc(job.error) + ". " : "Actualización desde ARCA terminada. "}
+      Consultados: ${miles(job.hechos)} de ${miles(job.total)} · responsabilidad fiscal modificada: ${miles(job.n_cambios)} · sin dato en ARCA: ${miles(job.n_sin_datos)} · con error: ${miles(job.n_errores)} · sin CUIT válido: ${miles(job.sin_cuit)}.
+      ${lista("Ver los modificados", job.cambios, x => `${esc(x.cuenta)} · ${esc(x.profesional)}: ${esc(x.antes || "sin dato")} → ${esc(x.despues)}`)}
+      ${lista("Ver los que ARCA no informa", job.sin_datos, x => `${esc(x.cuit)} · ${esc(x.profesional)}: ${esc(x.motivo)}`)}
+      ${lista("Ver los errores", job.errores, x => `${esc(x.cuit)} · ${esc(x.profesional)}: ${esc(x.motivo)}`)}</div>`;
+    if (seguir.corria) { seguir.corria = false; asRecargar(); }
+  };
+  if ($("#pArca")) $("#pArca").onclick = async () => {
+    if (!await confirmar("¿Consultar en ARCA a todos los profesionales con CUIT? Actualiza responsabilidad fiscal, categoría de monotributo y estado de la clave. Antes se hace una copia de seguridad. Puede tardar varios minutos.", "Actualizar")) return;
+    try { await api("/api/atencion/profesionales/arca", { method: "POST" }); seguir.corria = true; seguir(); } catch (err) { fallo(err); }
+  };
+  clearTimeout(S.pollBot);
+  const { job } = await api("/api/atencion/profesionales/arca");
+  if (job) { seguir.corria = job.estado === "corriendo"; seguir(); }
+};
 
 /* ───────────── Configuración (operador de Atención al socio y administrador) ───────────── */
 
@@ -367,6 +551,7 @@ VISTAS.as_config = async () => {
       <div class="tarjeta"><h3>Correo y alertas</h3>
         <p class="suave">${c.mail_configurado ? `Los mails salen desde ${esc(c.mail_desde)}.` : "El envío de mails no está configurado: lo define el administrador del servidor (variables SMTP en Easypanel). Mientras tanto, cada mail queda anotado como no enviado."}</p>
         <form id="fJ" class="fila"><label>Mail de la jefatura (recibe las alertas de vencimiento)<input name="mail" type="email" value="${esc(c.jefatura_mail)}" placeholder="jefatura@…"></label><button class="btn primario">Guardar</button></form>
+        ${c.mail_configurado ? `<form id="fMP" class="fila asSep"><label>Enviar un mail de prueba a<input name="para" type="email" required placeholder="tu@mail…"></label><button class="btn">Enviar prueba</button></form><p id="mpRes" class="suave" role="status"></p>` : ""}
         <p class="suave">Las obras sociales y sus referentes se toman del Portal de presentación.</p></div>
     </div>
     <div class="barra"><h3 class="sinMargen">Personas</h3><span class="sep"></span><button class="btn" id="cArea">+ Área</button><button class="btn primario" id="cPer">+ Persona</button></div>
@@ -381,7 +566,7 @@ VISTAS.as_config = async () => {
     ${tabla([{ k: "fecha", t: "Fecha", f: f => asFecha(f.fecha) }, { k: "nombre", t: "Feriado" }], c.feriados.map(f => ({ ...f, id: f.fecha })),
     { vacio: "Sin feriados cargados.", acciones: f => `<button class="btn mini ico-solo peligro" data-fer="${esc(f.fecha)}" title="Quitar" aria-label="Quitar">${ICO_TACHO}</button>` })}
     ${mails ? `<div class="barra asSep"><h3 class="sinMargen">Registro de mails</h3></div>${tabla([{ k: "fecha", t: "Fecha", f: m => asFecha(m.fecha) }, { k: "ref", t: "Ref." }, { k: "para", t: "Para" }, { k: "asunto", t: "Asunto" },
-      { k: "estado", t: "Estado", f: m => `<span class="et ${m.estado === "enviado" ? "ok" : "avi"}">${esc(m.estado)}</span>` }], mails, { vacio: "Todavía no se generó ningún mail." })}` : ""}`;
+      { k: "estado", t: "Estado", f: m => `<span class="et ${m.estado === "enviado" ? "ok" : "avi"}">${esc(m.estado)}</span>` }, { k: "error", t: "Motivo del error" }], mails, { vacio: "Todavía no se generó ningún mail." })}` : ""}`;
   $$("#vista .tabla").forEach(t => t.classList.add("tablaCorta"));
   $$("[data-imp]").forEach(b => b.onclick = async () => {
     const arch = $("#" + b.dataset.de).files[0];
@@ -396,6 +581,17 @@ VISTAS.as_config = async () => {
   const guardar = async (que, d, msg) => { await api("/api/atencion/config/" + que, { json: d }); cerrarModal(); toast(msg); asRecargar(); };
   asEnvio($("#fJ"), d => guardar("jefatura", d, "Mail de la jefatura guardado"));
   asEnvio($("#fF"), d => guardar("feriado", d, "Feriado agregado"));
+  if ($("#fMP")) $("#fMP").onsubmit = async e => {
+    e.preventDefault();
+    const b = e.target.querySelector("button"), res = $("#mpRes");
+    b.disabled = true; res.className = "suave"; res.textContent = "Enviando…";
+    try {
+      const r = await api("/api/atencion/mail-prueba", { json: { para: e.target.para.value } });
+      res.className = r.enviado ? "aviso ok" : "aviso mal";
+      res.textContent = r.enviado ? `El servidor de correo aceptó el mail para ${r.para}. Revisá esa casilla (también el correo no deseado).` : r.error;
+    } catch (err) { res.className = "aviso mal"; res.textContent = err.message; }
+    b.disabled = false;
+  };
   $$("[data-fer]").forEach(b => b.onclick = () => guardar("feriado", { fecha: b.dataset.fer, quitar: true }, "Feriado quitado").catch(fallo));
   const estado = x => x ? `<label>Estado<select name="activo"><option value="1">Activa</option><option value="" ${x.activo ? "" : "selected"}>Inactiva</option></select></label>` : "";
   const formPer = p => {

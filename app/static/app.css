@@ -2,7 +2,7 @@
 @font-face{font-family:"Montserrat";font-style:normal;font-weight:100 900;font-display:swap;src:url(/static/fonts/montserrat-latin-ext-wght-normal.woff2) format("woff2");unicode-range:U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF}
 @font-face{font-family:"Montserrat";font-style:normal;font-weight:100 900;font-display:swap;src:url(/static/fonts/montserrat-latin-wght-normal.woff2) format("woff2");unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}
 :root{--bg:#f4f6fb;--panel:#fff;--tinta:#1d2740;--suave:#56617a;--linea:#e3e8f1;--navy:#1e3a8a;--navy2:#172d6e;
---ok:#16794c;--okbg:#e3f5ec;--mal:#b3261e;--malbg:#fde8e6;--avi:#8a5a00;--avibg:#fff3d6;
+--ok:#16794c;--okbg:#e3f5ec;--mal:#b3261e;--malbg:#fde8e6;--avi:#4a5568;--avibg:#e9ecf1;
 --sombra:0 1px 3px rgba(23,45,110,.10),0 1px 2px rgba(23,45,110,.06);--sombra2:0 6px 22px rgba(23,45,110,.10);
 --ease-out:cubic-bezier(.23,1,.32,1);--ancho:1500px}
 *{box-sizing:border-box}
@@ -216,7 +216,7 @@ th.movible.moviendo { opacity: .45; }
 th.movible.destino { box-shadow: inset 3px 0 0 #1e3a8a; }
 
 /* Qué dato de origen cambió en una línea validada manual */
-.cambio{color:#8a4b00;font-weight:600;font-size:12px}
+.cambio{color:#2f4a6d;font-weight:600;font-size:12px}
 
 
 /* ── Entrada: secciones ── */
@@ -226,7 +226,7 @@ th.movible.destino { box-shadow: inset 3px 0 0 #1e3a8a; }
 .et.info{background:#e8eefb;color:var(--navy)}
 
 /* ── Formato sobrio de toda la aplicación: letra del sistema, más chica y liviana, colores apagados ── */
-body.sobrio{--bg:#f5f6f8;--tinta:#1f2733;--suave:#667085;--linea:#e2e5ea;--navy:#2f4a6d;--navy2:#263d5a;--ok:#2e6b4f;--okbg:#e7f0eb;--mal:#9b3a34;--malbg:#f6e8e6;--avi:#85571a;--avibg:#f5eddc;
+body.sobrio{--bg:#f5f6f8;--tinta:#1f2733;--suave:#667085;--linea:#e2e5ea;--navy:#2f4a6d;--navy2:#263d5a;--ok:#2e6b4f;--okbg:#e7f0eb;--mal:#9b3a34;--malbg:#f6e8e6;--avi:#4a5568;--avibg:#e9ecf1;
   --sombra:0 1px 2px rgba(31,39,51,.06);--sombra2:0 6px 18px rgba(31,39,51,.10);font:400 12.5px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
 body.sobrio input,body.sobrio select,body.sobrio textarea,body.sobrio .btn,body.sobrio nav button{font-family:inherit}
 body.sobrio input,body.sobrio select,body.sobrio textarea{font-weight:400;font-size:12.5px;border-radius:7px}
@@ -265,7 +265,7 @@ th.ordenable{cursor:pointer;user-select:none}
 .asMini tr[data-ticket]:hover td,.asMini tr[data-ticket]:focus-visible td{background:#f1f3f6}
 .asSat{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;align-items:center}
 .asNota{display:flex;align-items:center;gap:12px}.asNota b{font-size:32px;font-weight:650;font-variant-numeric:tabular-nums}
-.asEstr i{font-style:normal;color:#cfd4dc;font-size:14px}.asEstr i.si{color:#b8862b}.asEstr.grande i{font-size:22px}
+.asEstr i{font-style:normal;color:#cfd4dc;font-size:14px}.asEstr i.si{color:#2f4a6d}.asEstr.grande i{font-size:22px}
 .asDist{display:grid;gap:5px}.asDist div{display:grid;grid-template-columns:auto 1fr 3ch;gap:10px;align-items:center}
 .asDist span:last-child{text-align:right;color:var(--suave);font-variant-numeric:tabular-nums}
 .asDist progress{width:100%;height:7px;appearance:none;border:0;border-radius:4px;background:#eceef2;overflow:hidden}
@@ -333,3 +333,67 @@ body.sobrio .enLinea{font-size:12.5px;letter-spacing:0;font-weight:400;color:var
 body.sobrio th.movible.destino{box-shadow:inset 3px 0 0 var(--navy)}
 body.sobrio .cambio{font-weight:500}
 body.sobrio td .btn.mini,body.sobrio .btn.ico-solo{border-radius:6px}
+
+/* Novedades (respuestas del área derivada) y padrón de profesionales */
+.asNov{border-left:3px solid var(--navy)}
+.asNov h3{display:flex;align-items:center;gap:8px}
+.asNov ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.asNov li button{font:inherit;width:100%;text-align:left;display:grid;gap:1px;background:none;border:1px solid var(--linea);border-radius:8px;padding:9px 12px;cursor:pointer;color:var(--tinta)}
+.asNov li button:hover{background:#f1f3f6}
+.asNov li b{color:var(--navy);font-weight:650}
+.asNov li span{font-size:11.5px;color:var(--suave)}
+.asNov li em{font-style:normal;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.asLista li.delArea{border-left:3px solid var(--navy);background:#f3f6fa}
+.asCampoBtn{display:flex;align-items:flex-end}
+.asProg{display:block;width:100%;height:6px;margin-top:8px}
+.aviso details{margin-top:6px}.aviso summary{cursor:pointer;font-weight:600}.aviso details ul{margin:6px 0 0;padding-left:18px;max-height:180px;overflow:auto}
+.encuesta .persona{color:#667085;margin:0}
+
+/* Archivos adjuntos de las acciones */
+.asAdj{grid-column:1;display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.asAdj .btn{max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.asLista li .asAdj .btn{grid-column:auto;grid-row:auto}
+.encuesta input[type=file]{width:100%}
+.asAdj.enLin{display:inline-flex;margin:0 0 0 4px;vertical-align:middle}
+.asEnv{border:1px solid var(--linea);border-radius:8px;padding:10px 14px;margin:10px 0}
+.asEnv legend{font-size:12px;font-weight:600;padding:0 6px}
+.asEnv label{display:flex;margin:4px 0}
+.asEnv p{margin:6px 0 0}
+
+/* Gráficos del Panel: consultas y reclamos por especialidad y por obra social */
+.asGraf{--serie-c:#3f6fb0;--serie-r:#a33a3a}
+.asLey{display:flex;gap:18px;font-size:12.5px;color:var(--suave);margin:2px 0 10px}
+.asLey span{display:inline-flex;align-items:center;gap:6px}
+.asLey i{width:10px;height:10px;border-radius:3px;display:inline-block}
+.asLey i.sC{background:var(--serie-c)}.asLey i.sR{background:var(--serie-r)}
+.asBarras>div{display:grid;grid-template-columns:minmax(110px,34%) 1fr 44px 44px 48px;align-items:center;gap:10px;padding:5px 0;font-size:13px;border-radius:6px}
+.asBarras>div:not(.cab):hover{background:#f3f5f9}
+.asBarras .cab{font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--suave);font-weight:600;padding-bottom:3px;border-bottom:1px solid var(--linea)}
+.asBarras .cab span{text-align:right}
+.asBarras [role=rowheader]{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.asBarras .otras [role=rowheader]{color:var(--suave)}
+.asBarras svg{width:100%;display:block}
+.asBarras rect.sC{fill:var(--serie-c)}.asBarras rect.sR{fill:var(--serie-r)}.asBarras rect.corte{fill:#fff}
+.asBarras .otras rect.sC,.asBarras .otras rect.sR{opacity:.55}
+.asBarras .num{text-align:right;font-variant-numeric:tabular-nums}
+@media (max-width:560px){.asBarras>div{grid-template-columns:minmax(90px,40%) 1fr 34px 34px 38px;gap:6px}}
+
+/* Panel de Atención al socio: resumen ejecutivo */
+.asHero{display:grid;grid-template-columns:1.25fr 1fr 1fr;gap:14px;margin-bottom:14px}
+.asHero .tarjeta{margin:0}
+.asGr{font-size:52px;font-weight:650;line-height:1;color:var(--navy);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.asSub{display:flex;flex-wrap:wrap;gap:10px 24px;margin:14px 0 4px;font-size:13px;color:var(--suave)}
+.asSub b{display:block;font-size:20px;color:var(--tinta);font-variant-numeric:tabular-nums}
+.asSub small{display:block;font-size:11.5px}
+.asSub .mal b{color:#a33a3a}.asSub .avi b{color:#4a5568}
+.asHero p.suave{margin:8px 0 0}.asHero p.suave b{color:var(--tinta)}
+.asAnillo{display:flex;align-items:center;gap:16px;margin-bottom:10px}
+.asAnillo svg{flex:none}.asAnillo circle{fill:none;stroke-width:9}.asAnillo .f{stroke:#e9ecf2}.asAnillo .v{stroke:#2f4a6d;stroke-linecap:round}
+.asAnillo text{font-size:22px;font-weight:650;fill:#1f2733}
+.asAnillo p{margin:4px 0 0}
+@media (max-width:1000px){.asHero{grid-template-columns:1fr}}
+
+/* Retiro de devoluciones */
+.asRet{list-style:none;margin:8px 0 12px;padding:8px 12px;border:1px solid var(--linea);border-radius:8px;max-height:180px;overflow:auto;font-size:13px;display:grid;gap:4px}
+td small{display:block;color:var(--suave)}
+.version{position:fixed;right:10px;bottom:6px;font-size:11px;color:var(--suave);pointer-events:none;z-index:1}
