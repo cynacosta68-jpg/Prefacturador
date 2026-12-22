@@ -1556,17 +1556,47 @@ async def as_ticket_modificar(tid: int, request: Request, u=Gestor):
 
 @app.post("/api/atencion/tickets/{tid}/derivar")
 async def as_ticket_derivar(tid: int, request: Request, u=Gestor):
-    r = atencion.derivar(tid, await request.json(), u["usuario"])
+    r = atencion.derivar(tid, await request.json(), u["usuario"], _base_url(request))
     A(u, "atencion.ticket.derivar", None, "ticket", r["numero"], **{k: v for k, v in r.items() if k != "numero"})
     return r
 
 
 @app.post("/api/atencion/tickets/{tid}/acciones")
 async def as_ticket_accion(tid: int, request: Request, u=Gestor):
-    d = await request.json()
-    r = atencion.registrar_accion(tid, d.get("texto"), u["usuario"])
-    A(u, "atencion.ticket.accion", None, "ticket", r["numero"], texto=str(d.get("texto", ""))[:300])
+    texto, archivos = await _texto_y_archivos(request)
+    r = atencion.registrar_accion(tid, texto, u["usuario"], archivos)
+    A(u, "atencion.ticket.accion", None, "ticket", r["numero"], texto=str(texto or "")[:300], adjuntos=r["adjuntos"])
     return r
+
+
+async def _texto_y_archivos(request: Request):
+    """Lee una acción o una respuesta: JSON (solo texto) o formulario con archivos. Corta antes de leer si el envío es demasiado grande."""
+    if "application/json" in request.headers.get("content-type", ""):
+        return (await request.json()).get("texto"), []
+    tope = atencion.ADJ_MAX_POR_ACCION * atencion.MAX_EVIDENCIA + 1024 * 1024
+    try:
+        largo = int(request.headers.get("content-length", ""))
+    except ValueError:
+        raise HTTPException(411, "Falta el tamaño del envío.") from None
+    if largo > tope:
+        raise HTTPException(413, "Los archivos superan el tamaño permitido (5 MB cada uno).")
+    form = await request.form(max_files=atencion.ADJ_MAX_POR_ACCION + 1, max_fields=5)
+    archivos = []
+    for a in form.getlist("archivos"):
+        if hasattr(a, "filename") and a.filename:
+            archivos.append((a.filename, await a.read(atencion.MAX_EVIDENCIA + 1)))
+    return form.get("texto"), archivos
+
+
+@app.get("/api/atencion/adjuntos/{aid}")
+def as_adjunto(aid: int, u=Auth):
+    r = atencion.ruta_adjunto(aid)
+    if not r:
+        raise HTTPException(404, "Ese archivo no existe.")
+    ruta, nombre, numero = r
+    A(u, "atencion.adjunto.descargar", None, "ticket", numero, archivo=nombre)
+    return FileResponse(ruta, media_type="application/octet-stream", filename=nombre,
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.put("/api/atencion/acciones/{aid}")
@@ -1703,6 +1733,143 @@ def as_ticket_reenviar(tid: int, request: Request, u=Gestor):
 @app.get("/api/atencion/mails")
 def as_mails(u=Admin):
     return {"filas": atencion.listar_mails()}
+
+
+# Padrón de profesionales de Atención al socio
+@app.get("/api/atencion/profesionales")
+def as_profesionales(q: str = "", u=Auth):
+    return {"filas": atencion.listar_profesionales(q), "arca": arca.configurado()}
+
+
+@app.get("/api/atencion/profesionales/exportar")
+def as_profesionales_exportar(u=Auth):
+    cols = {"cuenta": "Cuenta", "nombre": "Nombre", "perfil": "Perfil", "mail": "Email", "telefono": "Telefono", "cuit": "CUIT",
+            "resp_fiscal": "Responsabilidad Fiscal", "cat_monotributo": "Categoría monotributo", "arca_estado": "Estado en ARCA",
+            "arca_fecha": "Consultado en ARCA", "especialidad": "Especialidad", "arancel": "Arancel"}
+    df = pd.DataFrame([{t: f[k] for k, t in cols.items()} for f in atencion.listar_profesionales()], columns=list(cols.values()))
+    A(u, "atencion.padron.exportar", None, "profesional", None, filas=len(df))
+    return _descarga(logic.df_a_xlsx(df, "Profesionales"), "Padron_de_profesionales.xlsx")
+
+
+@app.post("/api/atencion/profesionales")
+async def as_profesional_alta(request: Request, u=Gestor):
+    r = atencion.guardar_profesional(None, await request.json())
+    A(u, "atencion.padron.alta", None, "profesional", r["cuenta"], nombre=r["nombre"])
+    return r
+
+
+@app.put("/api/atencion/profesionales/{pid}")
+async def as_profesional_modificar(pid: int, request: Request, u=Gestor):
+    r = atencion.guardar_profesional(pid, await request.json())
+    A(u, "atencion.padron.modificar", None, "profesional", r["cuenta"], nombre=r["nombre"], cambios=r["cambios"])
+    return r
+
+
+def _run_arca_atencion(quien):
+    """Consulta en ARCA a cada profesional con CUIT y guarda responsabilidad fiscal, categoría de monotributo y estado de la clave."""
+    job = ARCA_JOBS["ATENCION"]
+    try:
+        profs = [p for p in atencion.listar_profesionales()]
+        con_cuit = [p for p in profs if len(re.sub(r"\D", "", p["cuit"] or "")) == 11]
+        job["sin_cuit"], job["total"] = len(profs) - len(con_cuit), len(con_cuit)
+        fallas_seguidas = 0
+        for p in con_cuit:
+            try:
+                r = arca.consultar(p["cuit"])
+                fallas_seguidas = 0
+            except arca.ArcaError as e:
+                job["errores"].append({"cuit": p["cuit"], "profesional": p["nombre"], "motivo": str(e)})
+                fallas_seguidas = 0 if e.estado == 404 else fallas_seguidas + 1
+                if fallas_seguidas >= 5:      # Arcanum caído o clave mala: no tiene sentido seguir
+                    raise ValueError(f"Se interrumpió: {e}")
+                job["hechos"] += 1
+                continue
+            if not r["resp_fiscal"]:
+                job["sin_datos"].append({"cuit": p["cuit"], "profesional": p["nombre"],
+                                         "motivo": r["observacion"] or "la constancia no informa la condición frente al IVA"})
+            cambio = atencion.aplicar_arca(p["id"], r)
+            if cambio:
+                job["cambios"].append({"cuit": p["cuit"], **cambio})
+            job["hechos"] += 1
+        job["estado"] = "terminado"
+    except Exception as e:
+        job["estado"], job["error"] = "error", str(e)
+    auditar(quien["usuario"], quien["ip"], "atencion.padron.actualizar_arca", None, "padron", None,
+            {"estado": job["estado"], "error": job["error"], "consultados": job["hechos"], "de": job["total"],
+             "modificados": len(job["cambios"]), "sin_datos": len(job["sin_datos"]), "errores": len(job["errores"]),
+             "backup_previo": job["backup"], "cambios": job["cambios"][:400]})
+
+
+@app.post("/api/atencion/profesionales/arca")
+def as_profesionales_arca(u=Gestor):
+    if not arca.configurado():
+        raise ValueError("La conexión con ARCA no está configurada. El administrador debe cargar ARCANUM_URL, "
+                         "ARCANUM_API_KEY y ARCANUM_CUIT en las variables de entorno del servicio.")
+    if any(j["estado"] == "corriendo" for j in ARCA_JOBS.values()):
+        raise ValueError("Ya hay una actualización desde ARCA en curso. Esperá a que termine.")
+    b = seguridad.crear_backup()
+    ARCA_JOBS["ATENCION"] = {"os": "ATENCION", "estado": "corriendo", "error": None, "total": 0, "hechos": 0, "sin_cuit": 0,
+                             "cambios": [], "sin_datos": [], "errores": [], "backup": b["nombre"]}
+    threading.Thread(target=_run_arca_atencion, args=(u,), daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/atencion/profesionales/arca")
+def as_profesionales_arca_estado(u=Auth):
+    j = ARCA_JOBS.get("ATENCION")
+    if not j:
+        return {"job": None}
+    return {"job": {**{k: j[k] for k in ("estado", "error", "total", "hechos", "sin_cuit")},
+                    "cambios": j["cambios"][:300], "n_cambios": len(j["cambios"]),
+                    "sin_datos": j["sin_datos"][:100], "n_sin_datos": len(j["sin_datos"]),
+                    "errores": j["errores"][:100], "n_errores": len(j["errores"])}}
+
+
+@app.post("/api/atencion/profesionales/{pid}/arca")
+def as_profesional_arca(pid: int, u=Gestor):
+    """Consulta a un solo profesional en ARCA y guarda sus datos fiscales."""
+    p = db.q1("SELECT cuenta, cuit FROM as_profesionales WHERE id=?", (pid,))
+    if not p:
+        raise HTTPException(404, "Profesional inexistente.")
+    r = arca.consultar(p["cuit"])
+    cambio = atencion.aplicar_arca(pid, r)
+    A(u, "atencion.padron.consultar_arca", None, "profesional", p["cuenta"], resp_fiscal=r["resp_fiscal"], estado=r["estado"], cambio=cambio)
+    return {**r, "cambio": cambio}
+
+
+@app.post("/api/atencion/tickets/{tid}/novedades/leer")
+def as_novedades_leer(tid: int, u=Gestor):
+    return atencion.novedades_leidas(tid, u["usuario"])
+
+
+# Respuesta del área derivada: pública, con el enlace del mail de derivación. No usa sesión.
+@app.get("/api/responder/{token}")
+def responder_ver(token: str, request: Request):
+    _freno_encuesta(request)
+    r = atencion.respuesta_info(token)
+    if not r:
+        raise HTTPException(404, "El enlace no es válido.")
+    return r
+
+
+@app.post("/api/responder/{token}")
+async def responder_enviar(token: str, request: Request):
+    _freno_encuesta(request)
+    if request.headers.get("x-requested-with") != "app":
+        raise HTTPException(403, "Solicitud no permitida.")
+    if not atencion.respuesta_info(token):      # antes de leer nada: sin un enlace válido no se reciben archivos
+        raise HTTPException(404, "El enlace no es válido.")
+    texto, archivos = await _texto_y_archivos(request)
+    r = atencion.respuesta_registrar(token, texto, archivos)
+    auditar(r["persona"], _ip(request), "atencion.ticket.respuesta_area", entidad="ticket", entidad_id=r["numero"],
+            detalle={"texto": str(texto or "")[:300], "adjuntos": r["adjuntos"]})
+    return {"ok": True}
+
+
+@app.get("/responder/{token}")
+def responder_pagina(token: str):
+    with open(os.path.join(STATIC, "responder.html"), "rb") as f:
+        return Response(f.read(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
 # Encuesta de satisfacción: pública, con el enlace de un solo uso que llega por mail. No usa sesión.

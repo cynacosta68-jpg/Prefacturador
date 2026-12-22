@@ -108,6 +108,16 @@ CREATE TABLE IF NOT EXISTS as_devoluciones (
 CREATE TABLE IF NOT EXISTS as_gestiones (
     id INTEGER PRIMARY KEY AUTOINCREMENT, devolucion_id INTEGER NOT NULL, fecha TEXT NOT NULL, usuario TEXT, texto TEXT
 );
+CREATE TABLE IF NOT EXISTS as_adjuntos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, accion_id INTEGER NOT NULL, ticket_id INTEGER NOT NULL, archivo TEXT NOT NULL,
+    nombre TEXT, bytes INTEGER, fecha TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_asadj ON as_adjuntos(ticket_id);
+CREATE TABLE IF NOT EXISTS as_novedades (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, fecha TEXT NOT NULL, persona TEXT, texto TEXT,
+    leida_por TEXT, leida_fecha TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_asnov ON as_novedades(leida_fecha);
 CREATE TABLE IF NOT EXISTS as_mails (
     id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, para TEXT, asunto TEXT, ref TEXT, estado TEXT, error TEXT
 );
@@ -120,6 +130,13 @@ def preparar():
         for sentencia in SCHEMA.split(";"):
             if sentencia.strip():
                 c.execute(sentencia)
+        nuevas = {"as_tickets": ("resp_hash", "resp_vence", "resp_persona"), "as_acciones": ("origen",),
+                  "as_profesionales": ("resp_fiscal", "arca_estado", "cat_monotributo", "arca_fecha")}
+        for tabla, columnas in nuevas.items():
+            hay = [r[1] for r in c.execute(f"PRAGMA table_info({tabla})").fetchall()]
+            for col in columnas:
+                if col not in hay:
+                    c.execute(f"ALTER TABLE {tabla} ADD COLUMN {col} TEXT")
         if "mail" not in [r[1] for r in c.execute("PRAGMA table_info(usuarios)").fetchall()]:
             c.execute("ALTER TABLE usuarios ADD COLUMN mail TEXT")     # para la alerta de tickets por vencer
         if not c.execute("SELECT 1 FROM as_areas LIMIT 1").fetchone():
@@ -184,7 +201,7 @@ def _ver(t, fer, ahora=None):
     t["habil_seg"] = habiles(ini, fin, fer)
     t["vencido"] = t["abierto"] and t["habil_seg"] > PLAZO_MAX
     t["por_vencer"] = t["abierto"] and not t["vencido"] and t["habil_seg"] > PLAZO_ALERTA
-    for k in ("fb_hash", "evidencia_archivo"):
+    for k in ("fb_hash", "evidencia_archivo", "resp_hash"):
         t.pop(k, None)
     return t
 
@@ -270,7 +287,8 @@ def importar_profesionales(contenido):
     if i_cta is None:
         i_cta = 0       # en la base del Colegio la cuenta es la primera columna
     idx = {"nombre": col("nombre"), "perfil": col("perfil"), "mail": col("email", "mail"), "telefono": col("telefono", "teléfono"),
-           "especialidad": col("especialidad"), "arancel": col("arancel", "categoria")}
+           "especialidad": col("especialidad"), "arancel": col("arancel", "categoria"),
+           "resp_fiscal": col("responsabilidad fiscal", "resp. fiscal", "condicion fiscal")}
     i_cuit = next((i for i, x in enumerate(cab) if x == "cuit"), None)
     vistos, repetidas, sin_mail = {}, [], 0
     for fila in hoja.iter_rows(min_row=2, values_only=True):
@@ -281,7 +299,7 @@ def importar_profesionales(contenido):
             continue
         d = {"cuenta": cuenta[:20], "nombre": v(idx["nombre"])[:160], "perfil": v(idx["perfil"])[:60], "mail": v(idx["mail"])[:200],
              "telefono": v(idx["telefono"])[:60], "cuit": re.sub(r"\D", "", v(i_cuit))[:11], "especialidad": v(idx["especialidad"])[:120],
-             "arancel": v(idx["arancel"])[:10]}
+             "arancel": v(idx["arancel"])[:10], "resp_fiscal": v(idx["resp_fiscal"])[:60]}
         if cuenta in vistos:
             repetidas.append(cuenta)
             if "PRESTADOR" in d["perfil"].upper() and "PRESTADOR" not in vistos[cuenta]["perfil"].upper():
@@ -296,12 +314,13 @@ def importar_profesionales(contenido):
             sin_mail += not mail_valido(d["mail"])
             ya = c.execute("SELECT id FROM as_profesionales WHERE cuenta=?", (d["cuenta"],)).fetchone()
             if ya:
-                c.execute("UPDATE as_profesionales SET nombre=?, perfil=?, mail=?, telefono=?, cuit=?, especialidad=?, arancel=?, actualizado=? WHERE id=?",
-                          (d["nombre"], d["perfil"], d["mail"], d["telefono"], d["cuit"], d["especialidad"], d["arancel"], ahora_txt(), ya["id"]))
+                c.execute("UPDATE as_profesionales SET nombre=?, perfil=?, mail=?, telefono=?, cuit=?, especialidad=?, arancel=?, actualizado=?, "
+                          "resp_fiscal=CASE WHEN ?<>'' THEN ? ELSE resp_fiscal END WHERE id=?",
+                          (d["nombre"], d["perfil"], d["mail"], d["telefono"], d["cuit"], d["especialidad"], d["arancel"], ahora_txt(), d["resp_fiscal"], d["resp_fiscal"], ya["id"]))
             else:
                 nuevas += 1
-                c.execute("INSERT INTO as_profesionales(cuenta, nombre, perfil, mail, telefono, cuit, especialidad, arancel, actualizado) VALUES (?,?,?,?,?,?,?,?,?)",
-                          (d["cuenta"], d["nombre"], d["perfil"], d["mail"], d["telefono"], d["cuit"], d["especialidad"], d["arancel"], ahora_txt()))
+                c.execute("INSERT INTO as_profesionales(cuenta, nombre, perfil, mail, telefono, cuit, especialidad, arancel, actualizado, resp_fiscal) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                          (d["cuenta"], d["nombre"], d["perfil"], d["mail"], d["telefono"], d["cuit"], d["especialidad"], d["arancel"], ahora_txt(), d["resp_fiscal"]))
     return {"profesionales": len(vistos), "nuevos": nuevas, "actualizados": len(vistos) - nuevas,
             "repetidas": sorted(set(repetidas)), "sin_mail_valido": sin_mail}
 
@@ -418,7 +437,7 @@ def modificar_ticket(tid, d, usuario):
     return {"numero": t["numero"], "cambios": cambios}
 
 
-def derivar(tid, d, usuario):
+def derivar(tid, d, usuario, url_base=""):
     with db.tx() as c:
         t = _abierto(c, tid)
         if not d.get("derivar"):
@@ -430,7 +449,9 @@ def derivar(tid, d, usuario):
         persona = _txt(d.get("persona"), 160)
         if persona and not c.execute("SELECT 1 FROM as_personas WHERE area=? AND nombre=? AND activo=1", (area["nombre"], persona)).fetchone():
             raise ValueError("Esa persona no pertenece al área elegida.")
-        c.execute("UPDATE as_tickets SET estatus='Derivado', deriv_area=?, deriv_persona=? WHERE id=?", (area["nombre"], persona, tid))
+        # Cada derivación anula el enlace de respuesta de la anterior: solo responde la última persona derivada
+        c.execute("UPDATE as_tickets SET estatus='Derivado', deriv_area=?, deriv_persona=?, resp_hash=NULL, resp_vence=NULL, resp_persona=NULL WHERE id=?",
+                  (area["nombre"], persona, tid))
         _evento(c, tid, usuario, "Derivado", "Derivado a " + area["nombre"] + (f" · {persona}" if persona else ""))
         aviso = ""
         if persona:
@@ -450,16 +471,21 @@ def derivar(tid, d, usuario):
                 aviso = "sin mail"
                 _evento(c, tid, "sistema", "Mail no enviado", f"{persona} no tiene un mail cargado en Configuración: avisale por otro medio")
             else:
-                aviso = "enviado"
+                aviso, token = "enviado", secrets.token_urlsafe(16)
+                c.execute("UPDATE as_tickets SET resp_hash=?, resp_vence=?, resp_persona=? WHERE id=?",
+                          (hashlib.sha256(token.encode()).hexdigest(), (datetime.now() + timedelta(days=RESPUESTA_DIAS)).strftime("%Y-%m-%d %H:%M:%S"), persona, tid))
     if aviso == "enviado":
-        _enviar_derivacion({**t, "deriv_area": area["nombre"]}, persona, mail, copia, copia_txt, usuario)
+        _enviar_derivacion({**t, "deriv_area": area["nombre"]}, persona, mail, copia, copia_txt, usuario, f"{url_base.rstrip('/')}/responder/{token}")
     return {"numero": t["numero"], "estatus": "Derivado", "area": area["nombre"], "persona": persona, "aviso": aviso}
 
 
 CARGOS_JEFE = ("jefe", "jefa", "coordinador", "gerente")
 
 
-def _enviar_derivacion(t, persona, mail, copia, copia_txt, usuario):
+RESPUESTA_DIAS, RESPUESTAS_MAX = 30, 20
+
+
+def _enviar_derivacion(t, persona, mail, copia, copia_txt, usuario, enlace):
     """Avisa por mail a la persona a la que se derivó el ticket, con copia al jefe de su área. Esa persona no entra a la aplicación:
     el mail lleva los datos que necesita para gestionarlo y se responde a la casilla de Atención al socio."""
     tipo, tid = t["tipo"].lower(), t["id"]
@@ -469,7 +495,7 @@ def _enviar_derivacion(t, persona, mail, copia, copia_txt, usuario):
              f"Categoría: {t['categoria']}\nOrigen: {t['origen']}\nIngresó: {t['inicio'][8:10]}/{t['inicio'][5:7]}/{t['inicio'][:4]} {t['inicio'][11:16]}\n"
              f"Derivado por: {usuario}")
     desc = "Descripción:\n" + t["descripcion"] if t["descripcion"] else ""
-    plazo = "El plazo máximo es de 2 días hábiles desde el ingreso. Para informar la gestión o la respuesta, respondé este mail."
+    plazo = "El plazo máximo es de 2 días hábiles desde el ingreso. Para informar la gestión o la respuesta usá «Responder aquí»: queda registrada en el ticket."
     copia = [m for m in copia if m.strip().lower() != mail.lower()]
 
     def al_terminar(estado):
@@ -478,20 +504,76 @@ def _enviar_derivacion(t, persona, mail, copia, copia_txt, usuario):
                     f"Se avisó por mail a {persona}, {copia_txt}"
                     if estado == "enviado" else ("El envío de mails no está configurado" if estado == "sin configurar" else f"Falló el aviso por mail a {persona}"))
 
-    enviar_mail([mail], f"Te derivaron {'la' if tipo == 'consulta' else 'el'} {tipo} {t['numero']}", "\n\n".join(x for x in (saludo, hecho, datos, desc, plazo, "Atención al socio") if x),
-                t["numero"], al_terminar=al_terminar, cc=copia, html_cuerpo=_html([saludo, hecho, datos, desc, plazo]))
+    enviar_mail([mail], f"Te derivaron {'la' if tipo == 'consulta' else 'el'} {tipo} {t['numero']}", "\n\n".join(x for x in (saludo, hecho, datos, desc, plazo, "Responder aquí: " + enlace, "Atención al socio") if x),
+                t["numero"], al_terminar=al_terminar, cc=copia, html_cuerpo=_html([saludo, hecho, datos, desc, plazo], ("Responder aquí", enlace)))
 
 
-def registrar_accion(tid, texto, usuario):
+# Adjuntos de las acciones: tipo permitido → comienzo que debe tener el contenido (no alcanza con la extensión).
+# Los .xlsx y .docx son archivos comprimidos: empiezan con PK. No se aceptan los que llevan macros (.xlsm, .docm).
+FIRMAS_ADJ = {"pdf": (b"%PDF-",), "png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",),
+              "xlsx": (b"PK\x03\x04",), "docx": (b"PK\x03\x04",)}
+ADJ_MAX_POR_ACCION, ADJ_MAX_POR_TICKET = 3, 40
+ADJ_TIPOS = "PDF, PNG, JPG, Excel (.xlsx) o Word (.docx)"
+
+
+def _validar_adjuntos(archivos):
+    """archivos = [(nombre, contenido)]. Devuelve [(extensión, nombre limpio, contenido)] o lanza ValueError."""
+    archivos = [(n, c) for n, c in (archivos or []) if n]
+    if len(archivos) > ADJ_MAX_POR_ACCION:
+        raise ValueError(f"Se pueden adjuntar hasta {ADJ_MAX_POR_ACCION} archivos por vez.")
+    listos = []
+    for nombre, contenido in archivos:
+        limpio = re.sub(r"[^\w .()-]", "_", os.path.basename(str(nombre).replace("\\", "/")))[:120]
+        ext = limpio.rsplit(".", 1)[-1].lower() if "." in limpio else ""
+        if ext not in FIRMAS_ADJ:
+            raise ValueError(f"«{limpio}»: solo se aceptan archivos {ADJ_TIPOS}.")
+        if not contenido:
+            raise ValueError(f"«{limpio}» está vacío.")
+        if len(contenido) > MAX_EVIDENCIA:
+            raise ValueError(f"«{limpio}» supera los 5 MB.")
+        if not any(contenido.startswith(f) for f in FIRMAS_ADJ[ext]):
+            raise ValueError(f"El contenido de «{limpio}» no corresponde a su tipo de archivo.")
+        listos.append(("jpg" if ext == "jpeg" else ext, limpio, contenido))
+    return listos
+
+
+def _guardar_adjuntos(c, tid, accion_id, listos):
+    """Se llama dentro de la transacción que crea la acción. Nombre al azar en disco; el original queda solo como texto."""
+    if not listos:
+        return []
+    if c.execute("SELECT COUNT(*) FROM as_adjuntos WHERE ticket_id=?", (tid,)).fetchone()[0] + len(listos) > ADJ_MAX_POR_TICKET:
+        raise ValueError(f"Este ticket ya llegó al máximo de {ADJ_MAX_POR_TICKET} archivos adjuntos.")
+    for ext, nombre, contenido in listos:
+        archivo = f"{uuid.uuid4().hex}.{ext}"
+        ruta = os.path.join(DIR_EVIDENCIAS, archivo)
+        with open(ruta, "wb") as f:
+            f.write(contenido)
+        os.chmod(ruta, 0o600)
+        c.execute("INSERT INTO as_adjuntos(accion_id, ticket_id, archivo, nombre, bytes, fecha) VALUES (?,?,?,?,?,?)",
+                  (accion_id, tid, archivo, nombre, len(contenido), ahora_txt()))
+    return [n for _, n, _ in listos]
+
+
+def ruta_adjunto(aid):
+    a = db.q1("SELECT a.archivo, a.nombre, t.numero FROM as_adjuntos a JOIN as_tickets t ON t.id=a.ticket_id WHERE a.id=?", (aid,))
+    if not a or not re.fullmatch(r"[0-9a-f]{32}\.(pdf|png|jpg|xlsx|docx)", a["archivo"]):
+        return None
+    ruta = os.path.join(DIR_EVIDENCIAS, a["archivo"])
+    return (ruta, a["nombre"] or a["archivo"], a["numero"]) if os.path.isfile(ruta) else None
+
+
+def registrar_accion(tid, texto, usuario, archivos=None):
     texto = _txt(texto)
     if len(texto) < 5:
         raise ValueError("Detallá la acción (al menos 5 caracteres).")
+    listos = _validar_adjuntos(archivos)
     with db.tx() as c:
         t = _abierto(c, tid)
-        c.execute("INSERT INTO as_acciones(ticket_id, fecha, usuario, texto) VALUES (?,?,?,?)", (tid, ahora_txt(), usuario, texto))
+        aid = c.execute("INSERT INTO as_acciones(ticket_id, fecha, usuario, texto) VALUES (?,?,?,?)", (tid, ahora_txt(), usuario, texto)).lastrowid
+        nombres = _guardar_adjuntos(c, tid, aid, listos)
         c.execute("UPDATE as_tickets SET estatus='En tratamiento' WHERE id=?", (tid,))
-        _evento(c, tid, usuario, "En tratamiento", texto)
-    return {"numero": t["numero"]}
+        _evento(c, tid, usuario, "En tratamiento", texto + (" · adjuntos: " + ", ".join(nombres) if nombres else ""))
+    return {"numero": t["numero"], "adjuntos": nombres}
 
 
 def editar_accion(aid, texto, usuario):
@@ -504,6 +586,8 @@ def editar_accion(aid, texto, usuario):
         if not a:
             raise LookupError("Acción inexistente.")
         t = _abierto(c, a["ticket_id"])
+        if a["origen"] == "area":
+            raise ValueError("Las respuestas que llegan del área no se modifican.")
         if a["texto"] == texto:
             raise ValueError("No cambiaste el texto.")
         c.execute("UPDATE as_acciones SET texto=?, editada=? WHERE id=?", (texto, ahora_txt(), aid))
@@ -687,6 +771,9 @@ def listar_tickets(f):
         sql, par = sql + " AND (numero LIKE ? OR cuenta LIKE ? OR profesional LIKE ? OR categoria LIKE ? OR os LIKE ?)", par + [b] * 5
     fer, ahora = feriados(), datetime.now()
     filas = [_ver(t, fer, ahora) for t in db.q(sql + " ORDER BY id DESC", par)]
+    con_novedad = {r["ticket_id"] for r in db.q("SELECT DISTINCT ticket_id FROM as_novedades WHERE leida_fecha IS NULL")}
+    for t in filas:
+        t["novedad"] = t["id"] in con_novedad
     if f.get("estatus") == "Vencido":
         filas = [t for t in filas if t["vencido"]]
     return filas
@@ -702,7 +789,14 @@ def detalle_ticket(tid):
     p = db.q1("SELECT mail FROM as_profesionales WHERE cuenta=?", (t["cuenta"],))
     t["mail_ok"] = bool(p and mail_valido(p["mail"]))
     t["eventos"] = db.q("SELECT fecha, usuario, tipo, detalle FROM as_eventos WHERE ticket_id=? ORDER BY id", (tid,))
-    t["acciones"] = db.q("SELECT id, fecha, usuario, texto, editada FROM as_acciones WHERE ticket_id=? ORDER BY id", (tid,))
+    t["acciones"] = db.q("SELECT id, fecha, usuario, texto, editada, origen FROM as_acciones WHERE ticket_id=? ORDER BY id", (tid,))
+    adj = {}
+    for a in db.q("SELECT id, accion_id, nombre, bytes FROM as_adjuntos WHERE ticket_id=? ORDER BY id", (tid,)):
+        adj.setdefault(a["accion_id"], []).append({"id": a["id"], "nombre": a["nombre"], "bytes": a["bytes"]})
+    for a in t["acciones"]:
+        a["adjuntos"] = adj.get(a["id"], [])
+    t["novedades"] = db.scalar("SELECT COUNT(*) FROM as_novedades WHERE ticket_id=? AND leida_fecha IS NULL", (tid,))
+    t["espera_respuesta"] = bool(t["abierto"] and t.get("resp_persona") and (t.get("resp_vence") or "") > ahora_txt())
     return t
 
 
@@ -732,7 +826,7 @@ def panel(desde="", hasta=""):
         "respuesta_seg": prom(cer, "tardanza_seg"), "cerrados": len(cer), "abiertos": len(abi), "vencidos": sum(t["vencido"] for t in abi),
         "mora_seg": prom(abi, "tardanza_seg"), "area_top": {"area": area_top[0][0], "tickets": area_top[0][1]} if area_top else None,
         "pendientes": [{"tema": k[0], "tipo": k[1], "tickets": n} for k, n in top(abi, lambda t: (t["categoria"], t["tipo"]))],
-        "mora_areas": mora,
+        "mora_areas": mora, "novedades": novedades(),
         "ultimos": [corto(t) for t in sorted(abi, key=lambda t: t["inicio"], reverse=True)[:5]],
         "mas_vencidos": [corto(t) for t in sorted((t for t in abi if t["vencido"]), key=lambda t: -t["habil_seg"])[:5]],
         "satisfaccion": {"promedio": sum(notas) / len(notas) if notas else None, "respuestas": len(notas), "por_nota": {n: notas.count(n) for n in (5, 4, 3, 2, 1)}},
@@ -775,6 +869,124 @@ def encuesta_responder(token, nota, comentario):
         c.execute("UPDATE as_tickets SET fb_nota=?, fb_comentario=?, fb_fecha=? WHERE id=?", (nota, _txt(comentario, 500), ahora_txt(), t["id"]))
         _evento(c, t["id"], "profesional", "Encuesta respondida", f"Puntaje {nota} de 5")
     return {"numero": t["numero"], "nota": nota}
+
+
+# ───────────────────────── respuesta del área derivada (pública, con el enlace del mail de derivación) ─────────────────────────
+
+def _por_respuesta(c, token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", token or ""):
+        return None
+    return c.execute("SELECT id, numero, tipo, estatus, resp_vence, resp_persona FROM as_tickets WHERE resp_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+
+
+def respuesta_info(token):
+    """Solo dice a qué ticket corresponde, quién responde y si todavía se puede responder."""
+    with db.tx() as c:
+        t = _por_respuesta(c, token)
+        if not t:
+            return None
+        return {"numero": t["numero"], "tipo": t["tipo"], "persona": t["resp_persona"],
+                "abierto": t["estatus"] in ABIERTOS, "vencido": t["resp_vence"] < ahora_txt()}
+
+
+def respuesta_registrar(token, texto, archivos=None):
+    """La respuesta queda como una acción del ticket (no se puede corregir ni borrar) y como novedad para Atención al socio."""
+    texto = _txt(texto)
+    if len(texto) < 5:
+        raise ValueError("Escribí la respuesta (al menos 5 caracteres).")
+    listos = _validar_adjuntos(archivos)
+    with db.tx() as c:
+        t = _por_respuesta(c, token)
+        if not t:
+            raise LookupError("El enlace no es válido o fue reemplazado por una derivación posterior.")
+        if t["estatus"] not in ABIERTOS:
+            raise ValueError("Este ticket ya fue cerrado: no admite más respuestas.")
+        if t["resp_vence"] < ahora_txt():
+            raise ValueError("El enlace para responder venció.")
+        if c.execute("SELECT COUNT(*) FROM as_acciones WHERE ticket_id=? AND origen='area'", (t["id"],)).fetchone()[0] >= RESPUESTAS_MAX:
+            raise ValueError("Se alcanzó el máximo de respuestas para este ticket. Comunicate con Atención al socio.")
+        ahora, persona = ahora_txt(), t["resp_persona"]
+        aid = c.execute("INSERT INTO as_acciones(ticket_id, fecha, usuario, texto, origen) VALUES (?,?,?,?,'area')", (t["id"], ahora, persona, texto)).lastrowid
+        nombres = _guardar_adjuntos(c, t["id"], aid, listos)
+        cola = f" · {len(nombres)} archivo(s) adjunto(s)" if nombres else ""
+        c.execute("UPDATE as_tickets SET estatus='En tratamiento' WHERE id=?", (t["id"],))
+        c.execute("INSERT INTO as_novedades(ticket_id, fecha, persona, texto) VALUES (?,?,?,?)", (t["id"], ahora, persona, texto + cola))
+        _evento(c, t["id"], persona, "Respuesta del área", texto + (" · adjuntos: " + ", ".join(nombres) if nombres else ""))
+    return {"numero": t["numero"], "persona": persona, "adjuntos": nombres}
+
+
+def novedades():
+    """Respuestas del área que Atención al socio todavía no vio."""
+    return db.q("SELECT n.id, n.ticket_id, n.fecha, n.persona, SUBSTR(n.texto, 1, 200) AS texto, t.numero, t.tipo, t.profesional FROM as_novedades n "
+                "JOIN as_tickets t ON t.id=n.ticket_id WHERE n.leida_fecha IS NULL ORDER BY n.id DESC LIMIT 50")
+
+
+def novedades_leidas(tid, usuario):
+    with db.tx() as c:
+        n = c.execute("UPDATE as_novedades SET leida_por=?, leida_fecha=? WHERE ticket_id=? AND leida_fecha IS NULL", (usuario, ahora_txt(), tid)).rowcount
+    return {"leidas": n}
+
+
+# ───────────────────────── padrón de profesionales ─────────────────────────
+
+CAMPOS_PROF = {"cuenta": 20, "nombre": 160, "perfil": 60, "mail": 200, "telefono": 60, "cuit": 11, "especialidad": 120, "arancel": 10, "resp_fiscal": 60}
+
+
+def listar_profesionales(q=""):
+    sql, par = "SELECT * FROM as_profesionales", []
+    if q:
+        b = "%" + _txt(q, 80).replace("%", "").replace("_", "") + "%"
+        sql, par = sql + " WHERE cuenta LIKE ? OR nombre LIKE ? OR cuit LIKE ? OR mail LIKE ? OR especialidad LIKE ?", [b] * 5
+    filas = db.q(sql + " ORDER BY nombre", par)
+    for f in filas:
+        f["mail_ok"] = mail_valido(f["mail"])
+    return filas
+
+
+def guardar_profesional(pid, d):
+    """Alta (pid = None) o modificación. Devuelve los cambios dato por dato, para la auditoría."""
+    v = {k: _txt(d.get(k), n) for k, n in CAMPOS_PROF.items()}
+    v["cuenta"], v["cuit"] = v["cuenta"].upper(), re.sub(r"\D", "", str(d.get("cuit") or ""))
+    if not v["cuenta"] or not re.fullmatch(r"[A-Z0-9._-]{1,20}", v["cuenta"]):
+        raise ValueError("La cuenta es obligatoria (letras y números, sin espacios).")
+    if len(v["nombre"]) < 3:
+        raise ValueError("El nombre es obligatorio.")
+    if v["mail"] and not mail_valido(v["mail"]):
+        raise ValueError("El mail no es válido. Si tiene varios, dejá solo el principal.")
+    if v["cuit"] and len(v["cuit"]) != 11:
+        raise ValueError("El CUIT debe tener 11 dígitos.")
+    with db.tx() as c:
+        otro = c.execute("SELECT id FROM as_profesionales WHERE UPPER(cuenta)=? AND id<>?", (v["cuenta"], pid or 0)).fetchone()
+        if otro:
+            raise ValueError(f"Ya hay un profesional con la cuenta {v['cuenta']}.")
+        if pid is None:
+            c.execute(f"INSERT INTO as_profesionales({','.join(v)}, actualizado) VALUES ({','.join('?' * len(v))}, ?)", list(v.values()) + [ahora_txt()])
+            return {"cuenta": v["cuenta"], "nombre": v["nombre"], "alta": True, "cambios": {}}
+        antes = c.execute("SELECT * FROM as_profesionales WHERE id=?", (pid,)).fetchone()
+        if not antes:
+            raise LookupError("Profesional inexistente.")
+        cambios = {k: {"antes": antes[k] or "", "despues": x} for k, x in v.items() if (antes[k] or "") != x}
+        if not cambios:
+            raise ValueError("No cambiaste ningún dato.")
+        c.execute(f"UPDATE as_profesionales SET {','.join(k + '=?' for k in v)}, actualizado=? WHERE id=?", list(v.values()) + [ahora_txt(), pid])
+        if "cuenta" in cambios or "nombre" in cambios or "especialidad" in cambios:      # los tickets abiertos siguen al profesional
+            c.execute(f"UPDATE as_tickets SET cuenta=?, profesional=?, especialidad=? WHERE cuenta=? AND estatus IN ({','.join('?' * len(ABIERTOS))})",
+                      (v["cuenta"], v["nombre"], v["especialidad"], antes["cuenta"], *ABIERTOS))
+    return {"cuenta": v["cuenta"], "nombre": v["nombre"], "alta": False, "cambios": cambios}
+
+
+def aplicar_arca(pid, r):
+    """Guarda lo que informó ARCA para un profesional. Devuelve el cambio de responsabilidad fiscal, si lo hubo."""
+    with db.tx() as c:
+        p = c.execute("SELECT cuenta, nombre, resp_fiscal FROM as_profesionales WHERE id=?", (pid,)).fetchone()
+        if not p:
+            return None
+        nueva = r["resp_fiscal"] or p["resp_fiscal"] or ""
+        c.execute("UPDATE as_profesionales SET resp_fiscal=?, arca_estado=?, cat_monotributo=?, arca_fecha=? WHERE id=?",
+                  (nueva, r["estado"], r["categoria_monotributo"], ahora_txt(), pid))
+    if norm(p["resp_fiscal"]) != norm(nueva):
+        return {"cuenta": p["cuenta"], "profesional": p["nombre"], "antes": p["resp_fiscal"] or "", "despues": nueva}
+    return None
 
 
 # ───────────────────────── avisos y devoluciones ─────────────────────────
