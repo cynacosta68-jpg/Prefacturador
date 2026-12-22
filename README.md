@@ -56,6 +56,8 @@ Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en 
 - **Repetidas**: si el mismo profesional vuelve a contactar por la misma categoría y tipo mientras el ticket sigue abierto, no se crea
   otro: se suma un contacto («veces») y queda en la trazabilidad.
 - **Plazos en días hábiles** (sin sábados, domingos ni feriados cargados en Configuración): alerta por mail al día, vencido a los dos.
+  Al derivar a una persona se le envía un mail con los datos del ticket, con copia al jefe, coordinador o gerente
+  de esa área (si el área no tiene uno con mail, a la jefatura de Atención al socio).
   La alerta va a quien cargó el ticket (mail del usuario), a la jefatura (Configuración) y al área o persona derivada.
 - **Acciones**: no se eliminan. Se puede corregir el texto; la fecha original no cambia y el texto anterior queda en la trazabilidad.
 - **Cierre**: exige respuesta, un archivo de evidencia (PDF, PNG o JPG, hasta 5 MB; se verifica el contenido, no solo la extensión)
@@ -63,11 +65,27 @@ Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en 
   solo se descarga con sesión iniciada.
 - **Encuesta**: al cerrar se envía un mail al profesional con un enlace de un solo uso (vale 30 días) para puntuar del 1 al 5.
   En la base solo se guarda la huella del enlace. La página `/encuesta/<enlace>` es pública y muestra únicamente el número de ticket.
+- **Responder aquí**: el mail de derivación trae un botón que abre `/responder/<enlace>` (pública, sin sesión). La respuesta queda
+  como una acción del ticket a nombre de esa persona (no se puede corregir ni borrar), pasa el ticket a En tratamiento y aparece
+  como «Novedades sobre su consulta N° …» en la entrada y en el Panel hasta que el operador abre el ticket. El enlace vale 30 días,
+  admite varias respuestas mientras el ticket esté abierto y deja de valer si el ticket se deriva a otra persona o se cierra.
+- **Padrón de profesionales**: sección para ver, buscar, agregar y modificar profesionales (cada cambio queda en la auditoría con el
+  dato anterior y el nuevo). «Actualizar datos fiscales (Arcanum)» consulta en ARCA a todos los que tienen CUIT y guarda
+  responsabilidad fiscal, categoría de monotributo y estado de la clave; también se puede consultar de a uno al editar. Usa las
+  mismas variables `ARCANUM_*` que el padrón de las obras sociales y hace una copia de seguridad antes.
+- **Archivos al profesional**: al finalizar, el operador elige qué archivos del ticket (y si la evidencia) viajan adjuntos en el mail de cierre.
+- **Retiro de devoluciones**: se tildan una o varias y se cierran juntas con fecha de retiro, nombre y mail de quien retira (obligatorios); queda en el historial y en la auditoría.
+- **Versión instalada**: se ve abajo a la derecha de cada pantalla y en `/api/health`; sirve para comprobar que el redeploy tomó el código nuevo.
+- **Adjuntos**: al cargar la consulta o el reclamo (esos archivos viajan adjuntos en el mail de derivación), al registrar una acción, y también desde «Responder aquí», se pueden adjuntar hasta 3 archivos
+  (PDF, PNG, JPG, .xlsx o .docx, 5 MB cada uno; se verifica el contenido). Se guardan con nombre al azar en
+  `/data/atencion/evidencias` y solo se descargan con sesión iniciada; cada descarga queda en la auditoría.
 - **Otras gestiones**: avisos (facturas de ARCA, vencimiento de matrícula, fechas de pago) y devoluciones de facturación con su historial.
 - **Bases**: los profesionales se importan desde un Excel en Configuración (no se suben al repositorio); las obras sociales y sus
   referentes salen del Portal de presentación; áreas, personas y categorías se editan en Configuración.
 - **Mails**: salen de la cuenta definida con las variables `SMTP_*` (ver `.env.example`). Sin configurar, la sección funciona y cada
   mail queda anotado en «Registro de mails» como no enviado.
+  En Configuración hay un botón «Enviar prueba» que manda un mail en el momento y, si falla, dice el motivo; un ticket cerrado
+  cuyo mail no salió se reenvía desde el ticket («Reenviar mail de cierre»).
 - Todo queda en la auditoría general con acciones `atencion.*`.
 
 ## Grillas de valores
