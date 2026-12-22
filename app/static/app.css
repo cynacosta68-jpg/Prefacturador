@@ -354,3 +354,8 @@ body.sobrio td .btn.mini,body.sobrio .btn.ico-solo{border-radius:6px}
 .asAdj .btn{max-width:100%;overflow:hidden;text-overflow:ellipsis}
 .asLista li .asAdj .btn{grid-column:auto;grid-row:auto}
 .encuesta input[type=file]{width:100%}
+.asAdj.enLin{display:inline-flex;margin:0 0 0 4px;vertical-align:middle}
+.asEnv{border:1px solid var(--linea);border-radius:8px;padding:10px 14px;margin:10px 0}
+.asEnv legend{font-size:12px;font-weight:600;padding:0 6px}
+.asEnv label{display:flex;margin:4px 0}
+.asEnv p{margin:6px 0 0}

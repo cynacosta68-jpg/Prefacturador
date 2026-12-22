@@ -1540,10 +1540,10 @@ def as_ticket(tid: int, u=Auth):
 
 @app.post("/api/atencion/tickets")
 async def as_ticket_alta(request: Request, u=Gestor):
-    d = await request.json()
-    r = atencion.crear_ticket(d, u["usuario"])
+    d, archivos = await _campos_y_archivos(request)
+    r = atencion.crear_ticket(d, u["usuario"], archivos)
     A(u, "atencion.ticket.reiteracion" if r["reiteracion"] else "atencion.ticket.alta", None, "ticket", r["numero"],
-      tipo=d.get("tipo"), cuenta=d.get("cuenta"), categoria=d.get("categoria"), origen=d.get("origen"))
+      tipo=d.get("tipo"), cuenta=d.get("cuenta"), categoria=d.get("categoria"), origen=d.get("origen"), adjuntos=r["adjuntos"])
     return r
 
 
@@ -1570,9 +1570,17 @@ async def as_ticket_accion(tid: int, request: Request, u=Gestor):
 
 
 async def _texto_y_archivos(request: Request):
-    """Lee una acción o una respuesta: JSON (solo texto) o formulario con archivos. Corta antes de leer si el envío es demasiado grande."""
+    d, archivos = await _campos_y_archivos(request)
+    return d.get("texto"), archivos
+
+
+async def _campos_y_archivos(request: Request):
+    """Lee un envío que puede traer archivos: JSON (solo datos) o formulario. Corta antes de leer si el envío es demasiado grande."""
     if "application/json" in request.headers.get("content-type", ""):
-        return (await request.json()).get("texto"), []
+        d = await request.json()
+        if not isinstance(d, dict):
+            raise HTTPException(400, "Datos inválidos.")
+        return d, []
     tope = atencion.ADJ_MAX_POR_ACCION * atencion.MAX_EVIDENCIA + 1024 * 1024
     try:
         largo = int(request.headers.get("content-length", ""))
@@ -1580,12 +1588,12 @@ async def _texto_y_archivos(request: Request):
         raise HTTPException(411, "Falta el tamaño del envío.") from None
     if largo > tope:
         raise HTTPException(413, "Los archivos superan el tamaño permitido (5 MB cada uno).")
-    form = await request.form(max_files=atencion.ADJ_MAX_POR_ACCION + 1, max_fields=5)
+    form = await request.form(max_files=atencion.ADJ_MAX_POR_ACCION + 1, max_fields=12)
     archivos = []
     for a in form.getlist("archivos"):
         if hasattr(a, "filename") and a.filename:
             archivos.append((a.filename, await a.read(atencion.MAX_EVIDENCIA + 1)))
-    return form.get("texto"), archivos
+    return {k: v for k, v in form.items() if isinstance(v, str)}, archivos
 
 
 @app.get("/api/atencion/adjuntos/{aid}")
@@ -1609,13 +1617,16 @@ async def as_accion_editar(aid: int, request: Request, u=Gestor):
 
 @app.post("/api/atencion/tickets/{tid}/cerrar")
 async def as_ticket_cerrar(tid: int, request: Request, respuesta: str = Form(""), confirmado: str = Form(""),
-                           evidencia: UploadFile = File(None), u=Gestor):
+                           evidencia: UploadFile = File(None), enviar: str = Form(""), enviar_evidencia: str = Form(""), u=Gestor):
+    if not re.fullmatch(r"(\d{1,9}(,\d{1,9}){0,19})?", enviar):
+        raise HTTPException(400, "Selección de archivos inválida.")
     contenido = b""
     if evidencia is not None:
         contenido = await evidencia.read(atencion.MAX_EVIDENCIA + 1)
     r = atencion.cerrar_ticket(tid, respuesta, confirmado == "si", evidencia.filename if evidencia is not None else "", contenido,
-                               u["usuario"], _base_url(request))
-    A(u, "atencion.ticket.cerrar", None, "ticket", r["numero"], evidencia=evidencia.filename[:120], mail_al_profesional=r["mail"])
+                               u["usuario"], _base_url(request), [int(x) for x in enviar.split(",") if x], enviar_evidencia == "si")
+    A(u, "atencion.ticket.cerrar", None, "ticket", r["numero"], evidencia=evidencia.filename[:120], mail_al_profesional=r["mail"],
+      archivos_al_profesional=r["enviados"])
     return r
 
 

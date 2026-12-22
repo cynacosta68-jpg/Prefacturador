@@ -130,7 +130,7 @@ def preparar():
         for sentencia in SCHEMA.split(";"):
             if sentencia.strip():
                 c.execute(sentencia)
-        nuevas = {"as_tickets": ("resp_hash", "resp_vence", "resp_persona"), "as_acciones": ("origen",),
+        nuevas = {"as_tickets": ("resp_hash", "resp_vence", "resp_persona", "evid_al_prof"), "as_acciones": ("origen",), "as_adjuntos": ("al_prof",),
                   "as_profesionales": ("resp_fiscal", "arca_estado", "cat_monotributo", "arca_fecha")}
         for tabla, columnas in nuevas.items():
             hay = [r[1] for r in c.execute(f"PRAGMA table_info({tabla})").fetchall()]
@@ -369,7 +369,7 @@ def norm(t):
 
 # ───────────────────────── tickets ─────────────────────────
 
-def crear_ticket(d, usuario):
+def crear_ticket(d, usuario, archivos=None):
     tipo = d.get("tipo")
     if tipo not in TIPOS:
         raise ValueError("Indicá si es una consulta o un reclamo.")
@@ -379,6 +379,7 @@ def crear_ticket(d, usuario):
     desc = _txt(d.get("descripcion"))
     if origen == ORIGEN_DERIVACION and not desc:
         raise ValueError("La descripción es obligatoria cuando el origen es una derivación.")
+    listos = _validar_adjuntos(archivos)
     with db.tx() as c:
         p = _prof(c, d.get("cuenta"))
         os_, ref, area_os = _obra(c, d.get("os"))
@@ -387,18 +388,20 @@ def crear_ticket(d, usuario):
                        (tipo, p["cuenta"], cat, *ABIERTOS)).fetchone()
         if ya:      # mismo profesional, mismo tema y todavía abierto: es la misma consulta hecha otra vez
             c.execute("UPDATE as_tickets SET veces=veces+1 WHERE id=?", (ya["id"],))
+            nombres = _guardar_adjuntos(c, ya["id"], 0, listos)      # se suman a los archivos del ticket que ya existía
             _evento(c, ya["id"], usuario, "Reiteración", f"El profesional volvió a contactar por el mismo tema ({ya['veces'] + 1} veces en total) · origen: {origen}"
-                    + (f" · {desc}" if desc else ""))
-            return {"id": ya["id"], "numero": ya["numero"], "reiteracion": True, "veces": ya["veces"] + 1}
+                    + (f" · {desc}" if desc else "") + (" · adjuntos: " + ", ".join(nombres) if nombres else ""))
+            return {"id": ya["id"], "numero": ya["numero"], "reiteracion": True, "veces": ya["veces"] + 1, "adjuntos": nombres}
         numero = _numero(c, "as_tickets", tipo[0], "WHERE tipo=?", (tipo,))
         ahora = ahora_txt()
         cur = c.execute("INSERT INTO as_tickets(numero, tipo, cuenta, profesional, especialidad, os, ref_os, area_os, origen, categoria, area, descripcion, "
                         "estatus, inicio, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (numero, tipo, p["cuenta"], p["nombre"], p["especialidad"], os_, ref, area_os, origen, cat, area, desc, "Abierto", ahora, usuario))
         tid = cur.lastrowid
-        _evento(c, tid, usuario, "Ingresado", f"Cargado por {usuario} · origen: {origen}")
+        nombres = _guardar_adjuntos(c, tid, 0, listos)      # accion_id 0 = archivos del ticket, no de una acción
+        _evento(c, tid, usuario, "Ingresado", f"Cargado por {usuario} · origen: {origen}" + (" · adjuntos: " + ", ".join(nombres) if nombres else ""))
         _evento(c, tid, "sistema", "Abierto", "Pasa a Abierto automáticamente. Plazo máximo: 2 días hábiles.")
-    return {"id": tid, "numero": numero, "reiteracion": False}
+    return {"id": tid, "numero": numero, "reiteracion": False, "adjuntos": nombres}
 
 
 def _abierto(c, tid):
@@ -497,15 +500,23 @@ def _enviar_derivacion(t, persona, mail, copia, copia_txt, usuario, enlace):
     desc = "Descripción:\n" + t["descripcion"] if t["descripcion"] else ""
     plazo = "El plazo máximo es de 2 días hábiles desde el ingreso. Para informar la gestión o la respuesta usá «Responder aquí»: queda registrada en el ticket."
     copia = [m for m in copia if m.strip().lower() != mail.lower()]
+    adjuntos = []      # los archivos cargados con la consulta o el reclamo viajan en el mail
+    for a in db.q("SELECT archivo, nombre FROM as_adjuntos WHERE ticket_id=? AND accion_id=0 ORDER BY id", (tid,)):
+        ruta = os.path.join(DIR_EVIDENCIAS, a["archivo"])
+        if re.fullmatch(r"[0-9a-f]{32}\.(pdf|png|jpg|xlsx|docx)", a["archivo"]) and os.path.isfile(ruta):
+            with open(ruta, "rb") as f:
+                adjuntos.append((a["nombre"], f.read()))
+    con_adj = f"Archivos adjuntos a este mail: {', '.join(n for n, _ in adjuntos)}" if adjuntos else ""
+    cola_adj = f", con {len(adjuntos)} archivo(s) adjunto(s)" if adjuntos else ""
 
     def al_terminar(estado):
         with db.tx() as c:
             _evento(c, tid, "sistema", "Mail de derivación" if estado == "enviado" else "Mail no enviado",
-                    f"Se avisó por mail a {persona}, {copia_txt}"
+                    f"Se avisó por mail a {persona}, {copia_txt}{cola_adj}"
                     if estado == "enviado" else ("El envío de mails no está configurado" if estado == "sin configurar" else f"Falló el aviso por mail a {persona}"))
 
-    enviar_mail([mail], f"Te derivaron {'la' if tipo == 'consulta' else 'el'} {tipo} {t['numero']}", "\n\n".join(x for x in (saludo, hecho, datos, desc, plazo, "Responder aquí: " + enlace, "Atención al socio") if x),
-                t["numero"], al_terminar=al_terminar, cc=copia, html_cuerpo=_html([saludo, hecho, datos, desc, plazo], ("Responder aquí", enlace)))
+    enviar_mail([mail], f"Te derivaron {'la' if tipo == 'consulta' else 'el'} {tipo} {t['numero']}", "\n\n".join(x for x in (saludo, hecho, datos, desc, con_adj, plazo, "Responder aquí: " + enlace, "Atención al socio") if x),
+                t["numero"], al_terminar=al_terminar, cc=copia, html_cuerpo=_html([saludo, hecho, datos, desc, con_adj, plazo], ("Responder aquí", enlace)), adjuntos=adjuntos)
 
 
 # Adjuntos de las acciones: tipo permitido → comienzo que debe tener el contenido (no alcanza con la extensión).
@@ -611,7 +622,11 @@ def _validar_evidencia(nombre, contenido):
     return "jpg" if ext == "jpeg" else ext
 
 
-def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario, url_base):
+CIERRE_MAX_ADJ, CIERRE_MAX_BYTES = 5, 15 * 1024 * 1024      # lo que puede viajar en el mail al profesional
+
+
+def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario, url_base, enviar=(), enviar_evidencia=False):
+    """enviar = ids de archivos del ticket que el operador eligió mandarle al profesional junto con la respuesta."""
     respuesta = _txt(respuesta, 2000)
     falta = []
     if len(respuesta) < 10:
@@ -637,16 +652,47 @@ def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario
         mail = (p["mail"] or "").strip() if p else ""
         con_mail = mail_valido(mail)
         nombre_limpio = re.sub(r"[^\w .()-]", "_", os.path.basename(nombre_archivo))[:120]
+        elegidos = []
+        for aid in dict.fromkeys(enviar or ()):
+            a = c.execute("SELECT id, nombre, bytes FROM as_adjuntos WHERE id=? AND ticket_id=?", (aid, tid)).fetchone()
+            if not a:
+                raise ValueError("Uno de los archivos elegidos para el profesional no pertenece a este ticket.")
+            elegidos.append(a)
+        if len(elegidos) + bool(enviar_evidencia) > CIERRE_MAX_ADJ:
+            raise ValueError(f"Se pueden enviar al profesional hasta {CIERRE_MAX_ADJ} archivos.")
+        if sum(a["bytes"] or 0 for a in elegidos) + (len(contenido) if enviar_evidencia else 0) > CIERRE_MAX_BYTES:
+            raise ValueError("Los archivos elegidos para el profesional superan los 15 MB en total: elegí menos.")
+        c.execute("UPDATE as_adjuntos SET al_prof=NULL WHERE ticket_id=?", (tid,))
+        for a in elegidos:
+            c.execute("UPDATE as_adjuntos SET al_prof='1' WHERE id=?", (a["id"],))
+        c.execute("UPDATE as_tickets SET evid_al_prof=? WHERE id=?", ("1" if enviar_evidencia else None, tid))
+        nombres_env = [a["nombre"] for a in elegidos] + ([nombre_limpio] if enviar_evidencia else [])
         c.execute("UPDATE as_tickets SET estatus='Cerrado', fin=?, respuesta=?, evidencia_archivo=?, evidencia_nombre=?, cerrado_por=?, fb_hash=?, fb_vence=?, "
                   "mail_cierre=? WHERE id=?",
                   (ahora, respuesta, archivo, nombre_limpio, usuario, hashlib.sha256(token.encode()).hexdigest() if con_mail else None, vence if con_mail else None,
                    "pendiente" if con_mail else "sin mail válido", tid))
-        _evento(c, tid, usuario, "Cerrado", f"{respuesta} · evidencia: {nombre_limpio}")
+        _evento(c, tid, usuario, "Cerrado", f"{respuesta} · evidencia: {nombre_limpio}"
+                + (" · archivos para el profesional: " + ", ".join(nombres_env) if nombres_env else ""))
         if not con_mail:
             _evento(c, tid, "sistema", "Mail no enviado", "El profesional no tiene un mail válido en la base de profesionales")
     if con_mail:
         _enviar_cierre(t, respuesta, mail, token, url_base)
-    return {"numero": t["numero"], "mail": con_mail}
+    return {"numero": t["numero"], "mail": con_mail, "enviados": nombres_env}
+
+
+def _archivos_del_cierre(tid):
+    """Archivos que el operador eligió mandarle al profesional al cerrar: [(nombre, contenido)]."""
+    filas = db.q("SELECT archivo, nombre FROM as_adjuntos WHERE ticket_id=? AND al_prof='1' ORDER BY id", (tid,))
+    t = db.q1("SELECT evidencia_archivo, evidencia_nombre, evid_al_prof FROM as_tickets WHERE id=?", (tid,))
+    if t and t["evid_al_prof"] == "1" and t["evidencia_archivo"]:
+        filas.append({"archivo": t["evidencia_archivo"], "nombre": t["evidencia_nombre"] or t["evidencia_archivo"]})
+    salida = []
+    for a in filas:
+        ruta = os.path.join(DIR_EVIDENCIAS, a["archivo"])
+        if re.fullmatch(r"[0-9a-f]{32}\.(pdf|png|jpg|xlsx|docx)", a["archivo"]) and os.path.isfile(ruta):
+            with open(ruta, "rb") as f:
+                salida.append((a["nombre"], f.read()))
+    return salida
 
 
 def _html(parrafos, boton=None):
@@ -665,8 +711,12 @@ def _enviar_cierre(t, respuesta, mail, token, url_base):
     saludo, hecho = f"Estimado/a {t['profesional']}:", f"Su {tipo} {t['numero']} fue cerrado y está resuelto."
     pregunta = f"¿Cuál es su satisfacción con la gestión de su {tipo}? Puntúe del 1 (muy malo) al 5 (excelente) y, si quiere, deje un comentario."
     vale = f"El enlace vale por {ENCUESTA_DIAS} días y se puede usar una sola vez."
+    adjuntos = _archivos_del_cierre(tid)
+    con_adj = f"Archivos adjuntos a este mail: {', '.join(n for n, _ in adjuntos)}" if adjuntos else ""
+    if con_adj:
+        respuesta = respuesta + "\n\n" + con_adj
     texto = f"{saludo}\n\n{hecho}\n\nRespuesta:\n{respuesta}\n\n{pregunta}\n{enlace}\n\n{vale}\n\nAtención al socio"
-    enviar_mail([mail], f"Su {tipo} {t['numero']} fue resuelto", texto, t["numero"], al_terminar=lambda estado: _mail_cierre(tid, estado),
+    enviar_mail([mail], f"Su {tipo} {t['numero']} fue {'resuelta' if tipo == 'consulta' else 'resuelto'}", texto, t["numero"], al_terminar=lambda estado: _mail_cierre(tid, estado), adjuntos=adjuntos,
                 html_cuerpo=_html([saludo, hecho, "Respuesta:\n" + respuesta, pregunta], ("Responder la encuesta", enlace)) .replace("</div>", f'<p style="margin:10px 0 0;color:#667085;font-size:12px">{html.escape(vale)}</p></div>'))
 
 
@@ -795,6 +845,9 @@ def detalle_ticket(tid):
         adj.setdefault(a["accion_id"], []).append({"id": a["id"], "nombre": a["nombre"], "bytes": a["bytes"]})
     for a in t["acciones"]:
         a["adjuntos"] = adj.get(a["id"], [])
+    t["adjuntos"] = adj.get(0, [])
+    t["enviados_al_prof"] = [a["nombre"] for a in db.q("SELECT nombre FROM as_adjuntos WHERE ticket_id=? AND al_prof='1' ORDER BY id", (tid,))] \
+        + ([t["evidencia_nombre"]] if t.get("evid_al_prof") == "1" and t.get("evidencia_nombre") else [])
     t["novedades"] = db.scalar("SELECT COUNT(*) FROM as_novedades WHERE ticket_id=? AND leida_fecha IS NULL", (tid,))
     t["espera_respuesta"] = bool(t["abierto"] and t.get("resp_persona") and (t.get("resp_vence") or "") > ahora_txt())
     return t
@@ -1195,7 +1248,12 @@ def mail_configurado():
     return bool(os.environ.get("SMTP_HOST") and (os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER")))
 
 
-def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None):
+TIPOS_MIME = {"pdf": ("application", "pdf"), "png": ("image", "png"), "jpg": ("image", "jpeg"), "jpeg": ("image", "jpeg"),
+              "xlsx": ("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+              "docx": ("application", "vnd.openxmlformats-officedocument.wordprocessingml.document")}
+
+
+def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None, adjuntos=()):
     host, puerto = os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", "587"))
     usuario, clave = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
     m = EmailMessage()
@@ -1205,6 +1263,9 @@ def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None):
     m.set_content(cuerpo)
     if html_cuerpo:
         m.add_alternative(html_cuerpo, subtype="html")      # quien no vea HTML recibe el texto simple
+    for nombre, contenido in adjuntos:
+        tipo, sub = TIPOS_MIME.get(nombre.rsplit(".", 1)[-1].lower(), ("application", "octet-stream"))
+        m.add_attachment(contenido, maintype=tipo, subtype=sub, filename=nombre)
     ctx = ssl.create_default_context()
     if puerto == 465:
         s = smtplib.SMTP_SSL(host, puerto, timeout=20, context=ctx)
@@ -1222,7 +1283,7 @@ def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None):
             pass
 
 
-def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=None):
+def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=None, adjuntos=()):
     """Envía en segundo plano y deja constancia en as_mails. Si el correo no está configurado, queda anotado como «sin configurar»."""
     para = sorted({p.strip() for p in para if mail_valido(p)})
     if not para:
@@ -1235,7 +1296,7 @@ def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=
             estado = "sin configurar"
         else:
             try:
-                _enviar(para, asunto, cuerpo, cc, html_cuerpo)
+                _enviar(para, asunto, cuerpo, cc, html_cuerpo, adjuntos)
             except Exception as e:      # el fallo de un mail nunca interrumpe la gestión
                 estado, error = "error", explicar_error(e)
         try:

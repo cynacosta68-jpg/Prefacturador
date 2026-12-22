@@ -134,7 +134,8 @@ function asFormTicket(tipo, t) {
       <label class="ancha">Categoría<select name="categoria">${asOpc(B.categorias.map(c => c.nombre), t ? t.categoria : "", "Elegí…")}</select></label>
       <label>Área referente<input id="tArea" disabled value="${esc(t ? t.area : "")}"></label>
       <label class="ancha"><span id="tDescRot">Descripción</span><textarea name="descripcion" rows="3" maxlength="1000">${esc(t ? t.descripcion : "")}</textarea></label>
-    </div>${AS_PIE(t ? "Guardar cambios" : "Cargar " + tipo.toLowerCase(), !!t)}</form>`);
+      ${t ? "" : `<label class="ancha">Archivos adjuntos (opcional · hasta 3 · PDF, PNG, JPG, Excel o Word · 5 MB cada uno)<input type="file" name="archivos" multiple accept=".pdf,.png,.jpg,.jpeg,.xlsx,.docx"></label>`}
+    </div>${t ? "" : `<p class="suave">Si después derivás el ticket a una persona, estos archivos le llegan adjuntos en el mail.</p>`}${AS_PIE(t ? "Guardar cambios" : "Cargar " + tipo.toLowerCase(), !!t)}</form>`);
   const f = $("#fT");
   const auto = () => {
     const p = asProf(f.prof.value), o = B.obras.find(x => x.nombre === f.os.value), c = B.categorias.find(x => x.nombre === f.categoria.value);
@@ -152,7 +153,11 @@ function asFormTicket(tipo, t) {
     if (d.origen === B.origenes[3] && !d.descripcion.trim()) throw new Error("La descripción es obligatoria cuando el origen es una derivación.");
     const cuerpo = { tipo, cuenta: p.cuenta, os: d.os, origen: d.origen, categoria: d.categoria, descripcion: d.descripcion };
     if (t) { await api("/api/atencion/tickets/" + t.id, { method: "PUT", json: cuerpo }); toast("Datos modificados"); asRecargar(); return asDetalle(t.id); }
-    const r = await api("/api/atencion/tickets", { json: cuerpo });
+    const arch = [...f.archivos.files];
+    asRevisarAdjuntos(arch);
+    const fd = new FormData();
+    Object.entries(cuerpo).forEach(([k, v]) => fd.append(k, v)); arch.forEach(x => fd.append("archivos", x));
+    const r = await api("/api/atencion/tickets", { method: "POST", body: fd });
     toast(r.reiteracion ? `Ese profesional ya tenía abierto el ticket ${r.numero} por el mismo tema: se sumó como contacto n.º ${r.veces}, sin crear otro.` : `Se cargó el ticket ${r.numero}`);
     asRecargar();
     asDetalle(r.id);
@@ -174,7 +179,9 @@ async function asDetalle(id) {
     ${t.novedades ? `<div class="aviso">Hay ${t.novedades === 1 ? "una respuesta nueva" : t.novedades + " respuestas nuevas"} del área derivada: está en «Acciones realizadas».</div>` : ""}
     ${t.espera_respuesta ? `<p class="suave">${esc(t.resp_persona)} puede responder desde el botón «Responder aquí» del mail de derivación; la respuesta aparece acá como una acción.</p>` : ""}
     ${t.descripcion ? `<p class="asTexto"><b>Descripción.</b> ${esc(t.descripcion)}</p>` : ""}
+    ${t.adjuntos.length ? `<div class="asTexto"><b>Archivos adjuntos.</b> <span class="asAdj enLin">${t.adjuntos.map(x => `<button class="btn mini" data-adj="${x.id}" title="Descargar">${ICO_CLIP}${esc(x.nombre)} · ${asTam(x.bytes)}</button>`).join("")}</span></div>` : ""}
     ${t.respuesta ? `<p class="asTexto"><b>Respuesta al profesional.</b> ${esc(t.respuesta)}</p>` : ""}
+    ${t.enviados_al_prof.length ? `<p class="asTexto"><b>Archivos enviados al profesional.</b> ${esc(t.enviados_al_prof.join(", "))}</p>` : ""}
     ${t.tiene_evidencia ? `<p class="asTexto"><b>Evidencia.</b> <button class="btn mini" id="asEvi">Descargar ${esc(t.evidencia_nombre)}</button></p>` : ""}
     ${t.estatus === "Cerrado" ? `<p class="asTexto"><b>Satisfacción.</b> ${t.fb_nota ? `${asEstrellas(t.fb_nota)} ${t.fb_nota} de 5${t.fb_comentario ? " · «" + esc(t.fb_comentario) + "»" : ""}` : t.mail_cierre === "enviado" ? "Encuesta enviada, todavía sin responder." : t.mail_cierre === "sin mail válido" ? "No se envió la encuesta: el profesional no tiene un mail válido." : "El mail con la encuesta todavía no salió (" + esc(t.mail_cierre || "pendiente") + ")."}${asPuede() && !t.fb_nota && t.mail_ok && AS.bases.mail_configurado && ["sin configurar", "error"].includes(t.mail_cierre) ? ` <button class="btn mini" id="asReenviar">Reenviar mail de cierre</button>` : ""}</p>` : ""}
     ${edita ? `<div class="fila asAcc"><button class="btn" id="asMod">Modificar datos</button><button class="btn" id="asDer">Derivar</button><button class="btn" id="asAcc">Registrar acción</button><button class="btn ok" id="asFin">Finalizar ticket</button></div>` : ""}
@@ -187,7 +194,7 @@ async function asDetalle(id) {
     try { const r = await api(`/api/atencion/tickets/${t.id}/evidencia`, { crudo: true }); descargarBlob(await r.blob(), t.evidencia_nombre); } catch (e) { fallo(e); }
   };
   $$("[data-adj]").forEach(b => b.onclick = async () => {
-    const x = t.acciones.flatMap(a => a.adjuntos).find(y => y.id === +b.dataset.adj);
+    const x = [...t.adjuntos, ...t.acciones.flatMap(a => a.adjuntos)].find(y => y.id === +b.dataset.adj);
     try { const r = await api("/api/atencion/adjuntos/" + x.id, { crudo: true }); descargarBlob(await r.blob(), x.nombre); } catch (e) { fallo(e); }
   });
   if ($("#asReenviar")) $("#asReenviar").onclick = async e => {
@@ -257,11 +264,17 @@ function asFormCerrar(t) {
   const mail = !t.mail_ok ? `<div class="aviso">El profesional no tiene un mail válido en la base: se cierra igual, pero no recibirá el aviso ni la encuesta.</div>`
     : AS.bases.mail_configurado ? `<div class="aviso info">Al cerrar se envía un mail al profesional con la respuesta y la encuesta de satisfacción (1 a 5).</div>`
       : `<div class="aviso">El envío de mails todavía no está configurado en el servidor: el ticket se cierra y el mail queda anotado como no enviado.</div>`;
+  const todos = [...t.adjuntos.map(x => ({ ...x, de: "cargado con " + (t.tipo === "Consulta" ? "la consulta" : "el reclamo") })),
+    ...t.acciones.flatMap(a => a.adjuntos.map(x => ({ ...x, de: a.origen === "area" ? "respuesta de " + a.usuario : "acción de " + a.usuario })))];
   modal(`<h3>Finalizar ${esc(t.numero)}</h3>${mail}
     <form id="fC"><div class="rejilla">
       <label class="ancha">Respuesta dada al profesional<textarea name="respuesta" rows="4" maxlength="2000" required></textarea></label>
       <label class="ancha">Evidencia (PDF, PNG o JPG, hasta 5 MB)<input type="file" name="evidencia" accept=".pdf,.png,.jpg,.jpeg" required></label>
     </div>
+    ${t.mail_ok ? `<fieldset class="asEnv"><legend>Archivos para enviar al profesional junto con la respuesta (opcional)</legend>
+      ${todos.map(x => `<label class="enLinea sinMargen"><input type="checkbox" name="enviar" value="${x.id}"> ${esc(x.nombre)} · ${asTam(x.bytes)} <span class="suave">· ${esc(x.de)}</span></label>`).join("")}
+      <label class="enLinea sinMargen"><input type="checkbox" name="enviar_evidencia" value="si"> La evidencia que adjuntás arriba</label>
+      <p class="suave">Solo viaja lo que marques. Revisá que no sean archivos de uso interno.</p></fieldset>` : ""}
     <label class="enLinea sinMargen"><input type="checkbox" name="confirmado" value="si"> El interesado confirmó que recibió la respuesta</label>
     ${AS_PIE("Finalizar ticket", true)}</form>`);
   $("#asVolver").onclick = () => asDetalle(t.id);
@@ -275,6 +288,9 @@ function asFormCerrar(t) {
     if (!f.confirmado.checked) throw new Error("Marcá que el interesado confirmó la recepción.");
     const fd = new FormData();
     fd.append("respuesta", f.respuesta.value); fd.append("confirmado", "si"); fd.append("evidencia", arch);
+    const env = $$("[name=enviar]:checked", f).map(x => x.value), conEvi = !!(f.enviar_evidencia && f.enviar_evidencia.checked);
+    if (env.length + conEvi > 5) throw new Error("Se pueden enviar al profesional hasta 5 archivos.");
+    fd.append("enviar", env.join(",")); if (conEvi) fd.append("enviar_evidencia", "si");
     const r = await api(`/api/atencion/tickets/${t.id}/cerrar`, { method: "POST", body: fd });
     toast(`Ticket ${r.numero} cerrado` + (r.mail ? "" : " · sin mail al profesional"));
     asRecargar(); asDetalle(t.id);
