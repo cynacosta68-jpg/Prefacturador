@@ -670,6 +670,13 @@ Los gráficos de barras muestran las consultas (gris) y los reclamos (rojo oscur
 con más tickets y el resto en «Otras». Al hacer clic en la tarjeta **Ingresos** se abre la línea de evolución del período, y ahí elegís
 ver consultas o reclamos. Si el período cae dentro de un mes se ve día por día; si abarca varios meses, mes por mes.
 
+### Notificación por mail de avisos y devoluciones
+
+En **Otras gestiones**, cada aviso y cada devolución en curso tiene el botón **Notificar**: envía un mail con sus datos al profesional
+(al mail del padrón, o al que escribas) y deja la constancia de cuándo, a qué mail y quién lo envió. La notificación es **obligatoria**:
+sin ella no se puede finalizar un aviso ni registrar el retiro de una devolución. Si el mail no salió, la fila dice «No salió» y hay que
+volver a notificar. Los avisos de fechas de pago no tienen profesional: ahí el mail se escribe siempre.
+
 ### Plazos
 
 Se cuentan en días hábiles. Al día sin cerrarse el ticket figura «Por vencer» y sale un mail de alerta; a los dos días figura

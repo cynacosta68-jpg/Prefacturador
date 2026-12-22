@@ -75,6 +75,7 @@ Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en 
   mismas variables `ARCANUM_*` que el padrón de las obras sociales y hace una copia de seguridad antes.
 - **Archivos al profesional**: al finalizar, el operador elige qué archivos del ticket (y si la evidencia) viajan adjuntos en el mail de cierre.
 - **Retiro de devoluciones**: se tildan una o varias y se cierran juntas con fecha de retiro, nombre y mail de quien retira (obligatorios); queda en el historial y en la auditoría.
+- **Notificación obligatoria**: los avisos y las devoluciones de Otras gestiones se notifican por mail (`POST …/notificar`); sin esa constancia no se pueden finalizar ni registrar el retiro.
 - **Versión instalada**: se ve abajo a la derecha de cada pantalla y en `/api/health`; sirve para comprobar que el redeploy tomó el código nuevo.
 - **Adjuntos**: al cargar la consulta o el reclamo (esos archivos viajan adjuntos en el mail de derivación), al registrar una acción, y también desde «Responder aquí», se pueden adjuntar hasta 3 archivos
   (PDF, PNG, JPG, .xlsx o .docx, 5 MB cada uno; se verifica el contenido). Se guardan con nombre al azar en
