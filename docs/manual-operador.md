@@ -631,34 +631,12 @@ crea otro: se suma un contacto al que ya existe y te avisa.
 Abrilo con doble clic (o con «Ver»). Desde ahí podés:
 
 - **Modificar datos**: profesional, obra social, origen, categoría y descripción. No cambian el número ni las fechas.
-- **Derivar**: a cualquier área y, si querés, a una persona. Si elegís una persona, le llega un mail con los datos del ticket,
-  con copia al jefe o coordinador de esa área (los mails se cargan en Configuración; si el área no tiene jefe con mail,
-  la copia va a la jefatura de Atención al socio). «No precisa derivación» deja el estatus como está.
-- **Archivos al cargar**: en el formulario de la consulta o el reclamo podés adjuntar hasta 3 archivos (opcional). Si después derivás
-  el ticket a una persona, le llegan adjuntos en el mail.
-- **Archivos para el profesional**: al finalizar el ticket podés marcar qué archivos (los cargados con la consulta, los de las acciones,
-  los que respondió el área o la evidencia) le llegan adjuntos al profesional en el mail de cierre. Solo viaja lo que marques.
-- **Registrar acción**: cada gestión que hagas. Podés adjuntar hasta 3 archivos (PDF, PNG, JPG, Excel o Word, de hasta 5 MB cada uno);
-  la persona derivada también puede adjuntar archivos cuando responde desde el mail, y aparecen en la misma acción para descargar. Las acciones no se borran; el lápiz permite corregir el texto y queda anotado.
+- **Derivar**: a cualquier área y, si querés, a una persona. «No precisa derivación» deja el estatus como está.
+- **Registrar acción**: cada gestión que hagas. Las acciones no se borran; el lápiz permite corregir el texto y queda anotado.
 - **Finalizar ticket**: escribí la respuesta, adjuntá la evidencia (PDF, PNG o JPG de hasta 5 MB) y marcá que el interesado
   confirmó la recepción. Al cerrar, el profesional recibe un mail con la respuesta y una encuesta del 1 al 5.
 
 Un ticket cerrado ya no se puede modificar.
-
-### Respuestas del área derivada («Novedades»)
-
-El mail que recibe la persona derivada trae el botón **Responder aquí**. Lo que escriba queda en el ticket, en «Acciones realizadas»,
-a su nombre y con fecha y hora; esas respuestas no se pueden corregir. En la entrada y en el **Panel** aparece el aviso
-«Novedades sobre su consulta N° …»: al hacer clic se abre el ticket y la novedad se da por vista. Puede responder más de una vez
-mientras el ticket esté abierto; si lo derivás a otra persona o lo cerrás, el botón del mail anterior deja de funcionar.
-
-### Padrón de profesionales
-
-En la pestaña **Padrón de profesionales** podés buscar, agregar un profesional y modificar sus datos con el lápiz (cuenta, nombre,
-CUIT, responsabilidad fiscal, mail, teléfono, especialidad, arancel y perfil). El filtro «Solo sin mail válido» muestra a quienes
-no les va a llegar el aviso de cierre. **Actualizar datos fiscales (Arcanum)** consulta en ARCA a todos los profesionales con CUIT
-y actualiza la responsabilidad fiscal, la categoría de monotributo y el estado de la clave; al terminar muestra cuáles cambiaron.
-Dentro del formulario de un profesional, «Consultar en ARCA» hace lo mismo solo para esa persona.
 
 ### Plazos
 
