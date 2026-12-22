@@ -6,7 +6,7 @@
 <title>Facturación Obras Sociales</title>
 <link rel="stylesheet" href="/static/app.css">
 </head>
-<body>
+<body class="sobrio">
 <div id="login" class="login oculto">
   <form id="fLogin" class="tarjeta">
     <div class="marca">Facturación<span>OBRAS SOCIALES · C.M.S.C</span></div>
@@ -26,12 +26,17 @@
     <button class="btn" id="salir0">Salir</button>
   </div></header>
   <div class="inicio">
-    <h1>Elegí la obra social</h1>
-    <p class="suave">El menú es el mismo para todas; se trabaja sobre la que elijas.</p>
-    <div id="tarjetasOS" class="tarjetasOS"></div>
-    <h3>Presentación a las obras sociales</h3>
-    <p class="suave">Contactos, portales y modalidad de presentación de cada financiador.</p>
-    <div class="fila bloque"><button class="btn primario" data-global="financiadores">Portal de Financiadores</button></div>
+    <div id="iniMenu">
+      <h1>¿Con qué querés trabajar?</h1>
+      <p class="suave">Elegí la sección.</p>
+      <div id="tarjetasMenu" class="tarjetasOS"></div>
+    </div>
+    <div id="iniPrefact" class="oculto">
+      <button class="btn bloque" id="volverMenu"><svg class="ico" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 3 2.5 8 7 13M3 8h10.5"/></svg>Volver</button>
+      <h1>Pre-facturación</h1>
+      <p class="suave">Comenzá por la obra social: el menú es el mismo para todas. El Portal de presentación reúne contactos, portales y modalidad de cada financiador.</p>
+      <div id="tarjetasOS" class="tarjetasOS"></div>
+    </div>
     <div id="adminZona" class="oculto">
       <h3>Administración</h3>
       <div class="fila">
@@ -70,5 +75,6 @@
 <div id="modal" class="modal oculto"><div class="caja" id="modalCaja" role="dialog" aria-modal="true"></div></div>
 <div id="toast" class="toast oculto" aria-live="polite"></div>
 <script src="/static/app.js"></script>
+<script src="/static/atencion.js"></script>
 </body>
 </html>

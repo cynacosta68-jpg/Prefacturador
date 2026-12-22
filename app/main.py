@@ -17,7 +17,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import arca, archivo, db, financiadores, logic, seguridad, smg
+from . import arca, archivo, atencion, db, financiadores, logic, seguridad, smg
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -48,11 +48,17 @@ def _inicio():
     logic.completar_valores_lineas()
     logic.completar_clasificacion()
     seguridad.iniciar_backups()
+    atencion.iniciar()
 
 
 @app.exception_handler(ValueError)
 async def _valor(_, exc):
     return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(LookupError)
+async def _no_esta(_, exc):
+    return JSONResponse({"detail": str(exc) or "No existe."}, status_code=404)
 
 
 @app.middleware("http")
@@ -69,7 +75,7 @@ async def _cabeceras(request: Request, call_next):
         resp.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if request.url.path.startswith("/api/"):
         resp.headers["Cache-Control"] = "no-store"
-    elif request.url.path in ("/static/app.js", "/static/app.css"):
+    elif request.url.path.startswith("/static/") and request.url.path.endswith((".js", ".css", ".html")):
         resp.headers["Cache-Control"] = "no-cache"      # el navegador siempre verifica si cambió
     return resp
 
@@ -90,6 +96,9 @@ def usuario_actual(request: Request):
     libres = ("/api/me", "/api/mi-clave", "/api/logout")
     if ses["debe_cambiar"] and request.url.path not in libres:
         raise HTTPException(403, "Tenés que cambiar tu contraseña antes de continuar.")
+    # El operador de Atención al socio solo usa su sección: no entra a la facturación ni a los portales
+    if ses["rol"] == "atencion" and not (request.url.path in libres or request.url.path.startswith("/api/atencion/")):
+        raise HTTPException(403, "Tu usuario solo tiene acceso a Atención al socio.")
     return {"usuario": ses["usuario"], "nombre": ses["nombre"], "rol": ses["rol"], "ip": _ip(request),
             "debe_cambiar": bool(ses["debe_cambiar"])}
 
@@ -100,8 +109,17 @@ def solo_admin(u=Depends(usuario_actual)):
     return u
 
 
+def gestor_atencion(u=Depends(usuario_actual)):
+    """Atención al socio: carga y modifica el operador de Atención al socio (y el administrador). El resto solo consulta."""
+    if u["rol"] not in ("admin", "atencion"):
+        raise HTTPException(403, "Solo el operador de Atención al socio puede cargar o modificar. Tu usuario es de consulta.")
+    return u
+
+
 Auth = Depends(usuario_actual)
 Admin = Depends(solo_admin)
+Gestor = Depends(gestor_atencion)
+ROLES = ("admin", "operador", "atencion")
 
 
 def A(u, accion, os_key=None, entidad=None, entidad_id=None, **detalle):
@@ -145,9 +163,11 @@ def health():
 
 @app.get("/api/me")
 def me(u=Auth):
-    return {"usuario": u["usuario"], "nombre": u["nombre"], "rol": u["rol"], "debe_cambiar": u["debe_cambiar"],
-            "obras": logic.OBRAS, "links": LINKS, "inactividad_min": seguridad.IDLE_MINUTES,
-            "resumen": {k: _resumen(k) for k in logic.OBRAS}}
+    base = {"usuario": u["usuario"], "nombre": u["nombre"], "rol": u["rol"], "debe_cambiar": u["debe_cambiar"],
+            "inactividad_min": seguridad.IDLE_MINUTES, "atencion_gestiona": u["rol"] in ("admin", "atencion")}
+    if u["rol"] == "atencion":
+        return {**base, "obras": {}, "links": {}, "resumen": {}}
+    return {**base, "obras": logic.OBRAS, "links": LINKS, "resumen": {k: _resumen(k) for k in logic.OBRAS}}
 
 
 @app.post("/api/mi-clave")
@@ -168,7 +188,7 @@ async def mi_clave(request: Request, u=Auth):
 
 @app.get("/api/usuarios")
 def usuarios(u=Admin):
-    return {"filas": db.q("SELECT id,usuario,nombre,rol,activo,creado,ultimo_ingreso,debe_cambiar FROM usuarios ORDER BY usuario")}
+    return {"filas": db.q("SELECT id,usuario,nombre,rol,mail,activo,creado,ultimo_ingreso,debe_cambiar FROM usuarios ORDER BY usuario")}
 
 
 @app.post("/api/usuarios")
@@ -177,13 +197,16 @@ async def usuario_alta(request: Request, u=Admin):
     usuario = str(d.get("usuario", "")).strip().lower()
     if not re.fullmatch(r"[a-z0-9._-]{3,40}", usuario):
         raise ValueError("El usuario debe tener 3 a 40 caracteres: letras, números, punto o guion.")
-    rol = d.get("rol") if d.get("rol") in ("admin", "operador") else "operador"
+    rol = d.get("rol") if d.get("rol") in ROLES else "operador"
+    mail = str(d.get("mail", "") or "").strip()[:200]
+    if mail and not atencion.mail_valido(mail):
+        raise ValueError("El mail no es válido.")
     seguridad.validar_clave_nueva(str(d.get("clave", "")), usuario)
     if db.q1("SELECT 1 x FROM usuarios WHERE usuario=?", (usuario,)):
         raise ValueError("Ya existe un usuario con ese nombre.")
     with db.tx() as c:
-        c.execute("INSERT INTO usuarios(usuario,nombre,rol,clave,debe_cambiar,creado) VALUES (?,?,?,?,1,?)",
-                  (usuario, str(d.get("nombre", "")).strip()[:80], rol, seguridad.hash_clave(d["clave"]), seguridad.ahora_txt()))
+        c.execute("INSERT INTO usuarios(usuario,nombre,rol,clave,debe_cambiar,creado,mail) VALUES (?,?,?,?,1,?,?)",
+                  (usuario, str(d.get("nombre", "")).strip()[:80], rol, seguridad.hash_clave(d["clave"]), seguridad.ahora_txt(), mail))
     A(u, "usuario.alta", entidad="usuario", entidad_id=usuario, rol=rol)
     return {"ok": True}
 
@@ -194,16 +217,21 @@ async def usuario_editar(uid: int, request: Request, u=Admin):
     fila = db.q1("SELECT * FROM usuarios WHERE id=?", (uid,))
     if not fila:
         raise HTTPException(404, "Usuario inexistente.")
-    rol = d.get("rol", fila["rol"]) if d.get("rol") in ("admin", "operador") else fila["rol"]
+    rol = d.get("rol", fila["rol"]) if d.get("rol") in ROLES else fila["rol"]
+    mail = str(d.get("mail", fila.get("mail") or "") or "").strip()[:200]
+    if mail and not atencion.mail_valido(mail):
+        raise ValueError("El mail no es válido.")
     activo = 1 if d.get("activo", bool(fila["activo"])) else 0
     if fila["usuario"] == u["usuario"] and (not activo or rol != "admin"):
         raise ValueError("No podés quitarte a vos mismo el acceso de administrador.")
     cambios = {}
     with db.tx() as c:
-        if rol != fila["rol"] or activo != fila["activo"] or d.get("nombre", fila["nombre"]) != fila["nombre"]:
-            c.execute("UPDATE usuarios SET rol=?, activo=?, nombre=? WHERE id=?",
-                      (rol, activo, str(d.get("nombre", fila["nombre"]) or "")[:80], uid))
+        if rol != fila["rol"] or activo != fila["activo"] or d.get("nombre", fila["nombre"]) != fila["nombre"] or mail != (fila.get("mail") or ""):
+            c.execute("UPDATE usuarios SET rol=?, activo=?, nombre=?, mail=? WHERE id=?",
+                      (rol, activo, str(d.get("nombre", fila["nombre"]) or "")[:80], mail, uid))
             cambios.update(rol=rol, activo=bool(activo))
+            if rol != fila["rol"]:
+                seguridad.cerrar(usuario=fila["usuario"])   # el rol nuevo rige desde el próximo ingreso
         if d.get("clave"):
             seguridad.validar_clave_nueva(str(d["clave"]), fila["usuario"])
             c.execute("UPDATE usuarios SET clave=?, debe_cambiar=1, fallos=0, bloqueado_hasta=0 WHERE id=?",
@@ -242,7 +270,7 @@ def auditoria(q: str = "", usuario: str = "", accion: str = "", desde: str = "",
             "acciones": sorted({r["accion"].split(".")[0] for r in db.q("SELECT DISTINCT accion FROM auditoria")})}
 
 
-DESHACIBLES = ("lineas.procesar", "lineas.modificar_masivo", "linea.modificar", "padron.alta")
+DESHACIBLES = ("lineas.procesar", "lineas.modificar_masivo", "linea.modificar", "padron.alta", "padron.baja")
 
 
 def _deshacer_modificacion(reg, u):
@@ -303,6 +331,27 @@ def _deshacer_alta_padron(reg, u):
     return {"tipo": "padron", "devueltas": 1, "omitidas": 0}
 
 
+def _deshacer_baja_padron(reg, u):
+    """Vuelve a cargar en el padrón al profesional que se había quitado, con los mismos datos."""
+    try:
+        det = json.loads(reg["detalle"] or "{}")
+    except ValueError:
+        det = {}
+    campos = ["cuenta", "nombre", "cuit", "especialidad", "categoria", "resp_fiscal", "matricula", "efector"]
+    vals = {k: str(det.get(k, "") or "").strip() for k in campos}
+    if not vals["nombre"]:
+        raise HTTPException(400, "El registro no tiene los datos del profesional.")
+    if db.q1("SELECT id FROM profesionales WHERE os=? AND cuenta=? AND cuit=? AND nombre=?",
+             (reg["os"], vals["cuenta"], vals["cuit"], vals["nombre"])):
+        return {"tipo": "padron_baja", "devueltas": 0, "omitidas": 1}
+    campos, vals = campos + ["codigo_iva"], {**vals, "codigo_iva": logic.codigo_iva(vals["resp_fiscal"])}
+    with db.tx() as c:
+        c.execute(f"INSERT INTO profesionales(os,{','.join(campos)},nombre_norm) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  [reg["os"]] + [vals[k] for k in campos] + [logic.norm(vals["nombre"])])
+    A(u, "padron.alta", reg["os"], "profesional", None, motivo=f"deshace la baja del registro {reg['id']}", **vals)
+    return {"tipo": "padron_baja", "devueltas": 1, "omitidas": 0}
+
+
 @app.post("/api/auditoria/{aid}/deshacer")
 def auditoria_deshacer(aid: int, u=Admin):
     """Deshace un procesamiento: devuelve a Pre-facturación las líneas de ese registro que sigan en Facturación."""
@@ -314,6 +363,8 @@ def auditoria_deshacer(aid: int, u=Admin):
         return _deshacer_modificacion(reg, u)
     if reg["accion"] == "padron.alta":
         return _deshacer_alta_padron(reg, u)
+    if reg["accion"] == "padron.baja":
+        return _deshacer_baja_padron(reg, u)
     try:
         ids = [int(x["id"]) for x in json.loads(reg["detalle"] or "{}").get("lineas", [])]
     except (ValueError, TypeError, KeyError):
@@ -1439,6 +1490,245 @@ def fin_exportar(u=Auth):
     return _descarga(logic.df_a_xlsx(df, "Financiadores"), "Portal_de_financiadores.xlsx")
 
 
+# ───────────────────────── Atención al socio ─────────────────────────
+# Consultan todos los usuarios; cargan y modifican el operador de Atención al socio y el administrador.
+
+def _base_url(request: Request):
+    return os.environ.get("APP_URL", "").strip() or str(request.base_url)
+
+
+async def _excel(archivo: UploadFile):
+    contenido = await archivo.read()
+    if len(contenido) > MAX_UPLOAD_MB * 1024 * 1024:
+        raise ValueError(f"El archivo supera los {MAX_UPLOAD_MB} MB.")
+    return contenido
+
+
+@app.get("/api/atencion/bases")
+def as_bases(u=Auth):
+    return atencion.bases()
+
+
+@app.get("/api/atencion/panel")
+def as_panel(desde: str = "", hasta: str = "", u=Auth):
+    return atencion.panel(desde, hasta)
+
+
+@app.get("/api/atencion/tickets")
+def as_tickets(tipo: str = "", estatus: str = "", area: str = "", desde: str = "", hasta: str = "", q: str = "", u=Auth):
+    return {"filas": atencion.listar_tickets({"tipo": tipo, "estatus": estatus, "area": area, "desde": desde, "hasta": hasta, "q": q})}
+
+
+@app.get("/api/atencion/tickets/exportar")
+def as_tickets_exportar(tipo: str = "", estatus: str = "", area: str = "", desde: str = "", hasta: str = "", q: str = "", u=Auth):
+    filas = atencion.listar_tickets({"tipo": tipo, "estatus": estatus, "area": area, "desde": desde, "hasta": hasta, "q": q})
+    cols = {"numero": "Ticket", "tipo": "Tipo", "estatus": "Estatus", "cuenta": "Cuenta", "profesional": "Profesional", "especialidad": "Especialidad",
+            "os": "Obra social", "ref_os": "Referente obra social", "origen": "Origen", "categoria": "Categoría", "area": "Área referente",
+            "deriv_area": "Derivado a (área)", "deriv_persona": "Derivado a (persona)", "descripcion": "Descripción", "inicio": "Fecha inicio",
+            "fin": "Fecha fin", "veces": "Veces", "respuesta": "Respuesta", "fb_nota": "Satisfacción", "fb_comentario": "Comentario"}
+    df = pd.DataFrame([{**{t: f[k] for k, t in cols.items()}, "Tardanza (días)": round(f["tardanza_seg"] / 86400, 2),
+                        "Vencido": "Sí" if f["vencido"] else ""} for f in filas], columns=list(cols.values()) + ["Tardanza (días)", "Vencido"])
+    A(u, "atencion.tickets.exportar", None, "ticket", None, filas=len(df))
+    return _descarga(logic.df_a_xlsx(df, "Tickets"), "Atencion_al_socio_tickets.xlsx")
+
+
+@app.get("/api/atencion/tickets/{tid}")
+def as_ticket(tid: int, u=Auth):
+    return atencion.detalle_ticket(tid)
+
+
+@app.post("/api/atencion/tickets")
+async def as_ticket_alta(request: Request, u=Gestor):
+    d = await request.json()
+    r = atencion.crear_ticket(d, u["usuario"])
+    A(u, "atencion.ticket.reiteracion" if r["reiteracion"] else "atencion.ticket.alta", None, "ticket", r["numero"],
+      tipo=d.get("tipo"), cuenta=d.get("cuenta"), categoria=d.get("categoria"), origen=d.get("origen"))
+    return r
+
+
+@app.put("/api/atencion/tickets/{tid}")
+async def as_ticket_modificar(tid: int, request: Request, u=Gestor):
+    r = atencion.modificar_ticket(tid, await request.json(), u["usuario"])
+    A(u, "atencion.ticket.modificar", None, "ticket", r["numero"], cambios=r["cambios"])
+    return r
+
+
+@app.post("/api/atencion/tickets/{tid}/derivar")
+async def as_ticket_derivar(tid: int, request: Request, u=Gestor):
+    r = atencion.derivar(tid, await request.json(), u["usuario"])
+    A(u, "atencion.ticket.derivar", None, "ticket", r["numero"], **{k: v for k, v in r.items() if k != "numero"})
+    return r
+
+
+@app.post("/api/atencion/tickets/{tid}/acciones")
+async def as_ticket_accion(tid: int, request: Request, u=Gestor):
+    d = await request.json()
+    r = atencion.registrar_accion(tid, d.get("texto"), u["usuario"])
+    A(u, "atencion.ticket.accion", None, "ticket", r["numero"], texto=str(d.get("texto", ""))[:300])
+    return r
+
+
+@app.put("/api/atencion/acciones/{aid}")
+async def as_accion_editar(aid: int, request: Request, u=Gestor):
+    d = await request.json()
+    r = atencion.editar_accion(aid, d.get("texto"), u["usuario"])
+    A(u, "atencion.ticket.accion_modificada", None, "ticket", r["numero"], antes=r["antes"][:300], ahora=str(d.get("texto", ""))[:300])
+    return r
+
+
+@app.post("/api/atencion/tickets/{tid}/cerrar")
+async def as_ticket_cerrar(tid: int, request: Request, respuesta: str = Form(""), confirmado: str = Form(""),
+                           evidencia: UploadFile = File(None), u=Gestor):
+    contenido = b""
+    if evidencia is not None:
+        contenido = await evidencia.read(atencion.MAX_EVIDENCIA + 1)
+    r = atencion.cerrar_ticket(tid, respuesta, confirmado == "si", evidencia.filename if evidencia is not None else "", contenido,
+                               u["usuario"], _base_url(request))
+    A(u, "atencion.ticket.cerrar", None, "ticket", r["numero"], evidencia=evidencia.filename[:120], mail_al_profesional=r["mail"])
+    return r
+
+
+@app.get("/api/atencion/tickets/{tid}/evidencia")
+def as_ticket_evidencia(tid: int, u=Auth):
+    r = atencion.ruta_evidencia(tid)
+    if not r:
+        raise HTTPException(404, "Ese ticket no tiene evidencia.")
+    ruta, nombre, numero = r
+    A(u, "atencion.evidencia.descargar", None, "ticket", numero)
+    return FileResponse(ruta, media_type="application/octet-stream", filename=nombre,
+                        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/atencion/avisos")
+def as_avisos(u=Auth):
+    return {"filas": atencion.listar_avisos()}
+
+
+@app.post("/api/atencion/avisos")
+async def as_aviso_alta(request: Request, u=Gestor):
+    r = atencion.crear_aviso(await request.json(), u["usuario"])
+    A(u, "atencion.aviso.alta", None, "aviso", r["numero"], **{k: v for k, v in r.items() if k != "numero"})
+    return r
+
+
+@app.post("/api/atencion/avisos/{aid}/finalizar")
+def as_aviso_fin(aid: int, u=Gestor):
+    r = atencion.finalizar_aviso(aid, u["usuario"])
+    A(u, "atencion.aviso.finalizar", None, "aviso", r["numero"], tipo=r["tipo"])
+    return r
+
+
+@app.get("/api/atencion/devoluciones")
+def as_devoluciones(u=Auth):
+    return {"filas": atencion.listar_devoluciones()}
+
+
+@app.post("/api/atencion/devoluciones")
+async def as_dev_alta(request: Request, u=Gestor):
+    r = atencion.crear_devolucion(await request.json(), u["usuario"])
+    A(u, "atencion.devolucion.alta", None, "devolucion", r["numero"], **{k: v for k, v in r.items() if k != "numero"})
+    return r
+
+
+@app.post("/api/atencion/devoluciones/{did}/gestiones")
+async def as_dev_gestion(did: int, request: Request, u=Gestor):
+    d = await request.json()
+    r = atencion.agregar_gestion(did, d.get("texto"), u["usuario"])
+    A(u, "atencion.devolucion.gestion", None, "devolucion", r["numero"], texto=str(d.get("texto", ""))[:300])
+    return r
+
+
+@app.post("/api/atencion/devoluciones/{did}/retiro")
+async def as_dev_retiro(did: int, request: Request, u=Gestor):
+    d = await request.json()
+    r = atencion.registrar_retiro(did, d.get("fecha"), u["usuario"])
+    A(u, "atencion.devolucion.cerrar", None, "devolucion", r["numero"], retiro=r["retiro"])
+    return r
+
+
+@app.get("/api/atencion/config")
+def as_config(u=Gestor):
+    return atencion.config()
+
+
+@app.post("/api/atencion/config/{que}")
+async def as_config_guardar(que: str, request: Request, u=Gestor):
+    d = await request.json()
+    if que == "persona":
+        r = atencion.guardar_persona(d)
+    elif que == "categoria":
+        r = atencion.guardar_categoria(d)
+    elif que == "area":
+        r = atencion.guardar_area(d.get("nombre"))
+    elif que == "feriado":
+        r = atencion.guardar_feriado(d.get("fecha"), d.get("nombre"), bool(d.get("quitar")))
+    elif que == "jefatura":
+        r = atencion.guardar_jefatura(d.get("mail"))
+    else:
+        raise HTTPException(404, "Configuración inexistente.")
+    A(u, "atencion.config." + que, None, "config", None, **r)
+    return r
+
+
+@app.post("/api/atencion/importar/{que}")
+async def as_importar(que: str, archivo: UploadFile = File(...), u=Gestor):
+    contenido = await _excel(archivo)
+    if que == "profesionales":
+        r = atencion.importar_profesionales(contenido)
+    elif que == "personas":
+        r = atencion.importar_personas(contenido)
+    else:
+        raise HTTPException(404, "Importación inexistente.")
+    A(u, "atencion.importar." + que, None, "config", None, archivo=(archivo.filename or "")[:120],
+      **{k: (len(v) if isinstance(v, list) else v) for k, v in r.items()})
+    return r
+
+
+@app.get("/api/atencion/mails")
+def as_mails(u=Admin):
+    return {"filas": atencion.listar_mails()}
+
+
+# Encuesta de satisfacción: pública, con el enlace de un solo uso que llega por mail. No usa sesión.
+_enc_intentos = {}
+
+
+def _freno_encuesta(request: Request):
+    ip, ahora = _ip(request), time.time()
+    _enc_intentos[ip] = [t for t in _enc_intentos.get(ip, []) if ahora - t < 600]
+    if len(_enc_intentos[ip]) >= 30:
+        raise HTTPException(429, "Demasiados intentos. Probá de nuevo en unos minutos.")
+    _enc_intentos[ip].append(ahora)
+    if len(_enc_intentos) > 5000:
+        _enc_intentos.clear()
+
+
+@app.get("/api/encuesta/{token}")
+def encuesta_ver(token: str, request: Request):
+    _freno_encuesta(request)
+    r = atencion.encuesta_info(token)
+    if not r:
+        raise HTTPException(404, "El enlace no es válido.")
+    return r
+
+
+@app.post("/api/encuesta/{token}")
+async def encuesta_enviar(token: str, request: Request):
+    _freno_encuesta(request)
+    if request.headers.get("x-requested-with") != "app":
+        raise HTTPException(403, "Solicitud no permitida.")
+    d = await request.json()
+    r = atencion.encuesta_responder(token, d.get("nota"), d.get("comentario"))
+    auditar("profesional", _ip(request), "atencion.encuesta", entidad="ticket", entidad_id=r["numero"], detalle={"nota": r["nota"]})
+    return {"ok": True}
+
+
+@app.get("/encuesta/{token}")
+def encuesta_pagina(token: str):
+    with open(os.path.join(STATIC, "encuesta.html"), "rb") as f:
+        return Response(f.read(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
+
+
 # ───────────────────────── interfaz ─────────────────────────
 
 def _index_con_version():
@@ -1446,7 +1736,7 @@ def _index_con_version():
     el navegador baja la versión nueva en lugar de seguir usando la que tenía guardada."""
     with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
         html = f.read()
-    for nombre in ("app.js", "app.css"):
+    for nombre in ("app.js", "atencion.js", "app.css"):
         with open(os.path.join(STATIC, nombre), "rb") as f:
             huella = hashlib.sha256(f.read()).hexdigest()[:12]
         html = html.replace(f"/static/{nombre}", f"/static/{nombre}?v={huella}")

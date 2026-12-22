@@ -1,0 +1,944 @@
+"""Atención al socio: consultas y reclamos (tickets), avisos al profesional y devoluciones de facturación.
+
+Reglas que valen para todo el módulo:
+- Los números de ticket, las fechas y el estatus los pone el servidor; no llegan desde el navegador.
+- Nada se borra: cada cambio queda en la trazabilidad del ticket (as_eventos) y en la auditoría general.
+- Los plazos (alerta al día, vencimiento a los dos días) corren en días hábiles.
+"""
+import hashlib
+import io
+import os
+import re
+import secrets
+import smtplib
+import ssl
+import threading
+import time
+import uuid
+from datetime import datetime, timedelta
+from email.message import EmailMessage
+
+from openpyxl import load_workbook
+
+from . import db
+from .seguridad import ahora_txt, auditar
+
+DIR_EVIDENCIAS = os.path.join(db.DATA_DIR, "atencion", "evidencias")
+MAX_EVIDENCIA = 5 * 1024 * 1024
+DIA = 86400
+PLAZO_ALERTA, PLAZO_MAX = 1 * DIA, 2 * DIA
+ENCUESTA_DIAS = 30
+TIPOS = ("Consulta", "Reclamo")
+ORIGENES = ("Celular", "Presencial", "Mail", "Derivación de área o jefe")
+ORIGEN_DERIVACION = ORIGENES[3]
+ABIERTOS = ("Abierto", "Derivado", "En tratamiento")
+SIN_OS = "No aplica"
+REF_DEFECTO = "Atención al socio"
+AREA_OS = "Facturación"
+TIPOS_AVISO = ("Pedido de facturas de ARCA", "Vencimiento de matrícula provincial", "Fechas de pago informadas por obra social")
+
+AREAS_INICIALES = ("Administración general", "Atención al socio", "Consultorios", "Convenios", "Cuentas a cobrar", "Facturación",
+                   "Facturación a profesionales", "Maestranza", "Salones", "Secretaría", "Tesorería")
+# Categoría → área referente (tabla del documento de requerimientos). Se puede cambiar desde Configuración.
+CATEGORIAS_INICIALES = {
+    "Actualizacion de legajos (cambio de CBU - Especialidad - mail - otros)": "Administración general",
+    "Alta Nuevo Financiador": "Administración general", "Alta Nuevo socio": "Administración general",
+    "Avisos generales sobre la especialidad que consulta": "Convenios", "Baja Financiador": "Convenios",
+    "Baja Socio": "Administración general", "Caidas del sistema de validacion online de obras sociales": "Facturación",
+    "Cambio de condicion fiscal ARCA": "Administración general", "Delegacion de clave fiscal ARCA": "Administración general",
+    "Entrega de documentacion para facturar": "Facturación", "Metodologia de facturacion de la obra social": "Facturación",
+    "Notificacion de oficios judiciales": "Secretaría",
+    "Pedido de informacion sobre fechas de entrega de documentacion para facturar": "Facturación",
+    "Pedido de informacion sobre fechas de liquidacion": "Facturación",
+    "Pedido de informacion sobre fechas de pagos de obras sociales": "Tesorería",
+    "Pedido de informacion sobre inconsistencias de Liquidacion": "Facturación",
+    "Pedido de informacion sobre tipos o motivos de debitos": "Facturación", "Solicitud de alquiler de salon": "Secretaría",
+    "Solicitud de Anticipos a medicos": "Administración general", "Solicitud de blanqueo de claves EVWEB": "Secretaría",
+    "Solicitud de blanqueo de claves PAMI": "Atención al socio", "Solicitud de constancias de seguros de Mala Praxis": "Secretaría",
+    "Solicitud de devolucion de garantias Salones": "Secretaría", "Solicitud de estatus de obras sociales (cortes)": "Cuentas a cobrar",
+    "Solicitud de FAS": "Secretaría", "Solicitud de valores de prestaciones": "Convenios",
+}
+
+# Feriados nacionales de fecha fija. Los trasladables y los locales se cargan desde Configuración.
+FERIADOS_INICIALES = [("2026-12-25", "Navidad"), ("2027-01-01", "Año Nuevo"), ("2027-02-08", "Carnaval"), ("2027-02-09", "Carnaval"),
+                      ("2027-03-24", "Día de la Memoria"), ("2027-03-26", "Viernes Santo"), ("2027-04-02", "Día del Veterano y de los Caídos en Malvinas"),
+                      ("2027-05-25", "Día de la Revolución de Mayo"), ("2027-07-09", "Día de la Independencia"),
+                      ("2027-12-08", "Inmaculada Concepción")]
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS as_profesionales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, cuenta TEXT UNIQUE NOT NULL, nombre TEXT NOT NULL, perfil TEXT,
+    mail TEXT, telefono TEXT, cuit TEXT, especialidad TEXT, arancel TEXT, actualizado TEXT
+);
+CREATE TABLE IF NOT EXISTS as_areas (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT UNIQUE NOT NULL);
+CREATE TABLE IF NOT EXISTS as_personas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, area TEXT NOT NULL, nombre TEXT NOT NULL, cargo TEXT, mail TEXT,
+    activo INTEGER NOT NULL DEFAULT 1, UNIQUE(area, nombre)
+);
+CREATE TABLE IF NOT EXISTS as_categorias (id INTEGER PRIMARY KEY AUTOINCREMENT, nombre TEXT UNIQUE NOT NULL, area TEXT NOT NULL, activo INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS as_feriados (fecha TEXT PRIMARY KEY, nombre TEXT);
+CREATE TABLE IF NOT EXISTS as_config (clave TEXT PRIMARY KEY, valor TEXT);
+CREATE TABLE IF NOT EXISTS as_tickets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, numero TEXT UNIQUE NOT NULL, tipo TEXT NOT NULL,
+    cuenta TEXT NOT NULL, profesional TEXT, especialidad TEXT, os TEXT, ref_os TEXT, area_os TEXT,
+    origen TEXT, categoria TEXT, area TEXT, descripcion TEXT, estatus TEXT NOT NULL,
+    inicio TEXT NOT NULL, fin TEXT, veces INTEGER NOT NULL DEFAULT 1,
+    deriv_area TEXT, deriv_persona TEXT, respuesta TEXT, evidencia_archivo TEXT, evidencia_nombre TEXT,
+    creado_por TEXT, cerrado_por TEXT, alerta_enviada INTEGER NOT NULL DEFAULT 0,
+    fb_hash TEXT, fb_vence TEXT, fb_nota INTEGER, fb_comentario TEXT, fb_fecha TEXT, mail_cierre TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_ast_est ON as_tickets(estatus);
+CREATE INDEX IF NOT EXISTS ix_ast_fb ON as_tickets(fb_hash);
+CREATE TABLE IF NOT EXISTS as_eventos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, fecha TEXT NOT NULL, usuario TEXT, tipo TEXT, detalle TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_asev ON as_eventos(ticket_id);
+CREATE TABLE IF NOT EXISTS as_acciones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, ticket_id INTEGER NOT NULL, fecha TEXT NOT NULL, usuario TEXT, texto TEXT, editada TEXT
+);
+CREATE TABLE IF NOT EXISTS as_avisos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, numero TEXT UNIQUE NOT NULL, tipo TEXT NOT NULL, cuenta TEXT, profesional TEXT, os TEXT,
+    periodo TEXT, vence TEXT, ref_fin TEXT, fecha_pago TEXT, inicio TEXT NOT NULL, fin TEXT, creado_por TEXT, cerrado_por TEXT
+);
+CREATE TABLE IF NOT EXISTS as_devoluciones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, numero TEXT UNIQUE NOT NULL, cuenta TEXT NOT NULL, profesional TEXT, os TEXT,
+    periodo TEXT, motivo TEXT, solicitud TEXT NOT NULL, retiro TEXT, creado_por TEXT, cerrado_por TEXT
+);
+CREATE TABLE IF NOT EXISTS as_gestiones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, devolucion_id INTEGER NOT NULL, fecha TEXT NOT NULL, usuario TEXT, texto TEXT
+);
+CREATE TABLE IF NOT EXISTS as_mails (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, fecha TEXT NOT NULL, para TEXT, asunto TEXT, ref TEXT, estado TEXT, error TEXT
+);
+"""
+
+
+def preparar():
+    """Crea las tablas y carga las áreas y categorías iniciales (solo si están vacías)."""
+    with db.tx() as c:
+        for sentencia in SCHEMA.split(";"):
+            if sentencia.strip():
+                c.execute(sentencia)
+        if "mail" not in [r[1] for r in c.execute("PRAGMA table_info(usuarios)").fetchall()]:
+            c.execute("ALTER TABLE usuarios ADD COLUMN mail TEXT")     # para la alerta de tickets por vencer
+        if not c.execute("SELECT 1 FROM as_areas LIMIT 1").fetchone():
+            c.executemany("INSERT INTO as_areas(nombre) VALUES (?)", [(a,) for a in AREAS_INICIALES])
+        if not c.execute("SELECT 1 FROM as_config WHERE clave='feriados_iniciales'").fetchone():
+            c.executemany("INSERT OR IGNORE INTO as_feriados(fecha, nombre) VALUES (?,?)", FERIADOS_INICIALES)
+            c.execute("INSERT INTO as_config(clave, valor) VALUES ('feriados_iniciales', '1')")
+        if not c.execute("SELECT 1 FROM as_categorias LIMIT 1").fetchone():
+            c.executemany("INSERT INTO as_categorias(nombre, area) VALUES (?,?)", list(CATEGORIAS_INICIALES.items()))
+    os.makedirs(DIR_EVIDENCIAS, exist_ok=True)
+    try:
+        os.chmod(os.path.dirname(DIR_EVIDENCIAS), 0o700)
+        os.chmod(DIR_EVIDENCIAS, 0o700)
+    except OSError:
+        pass
+
+
+# ───────────────────────── utilidades ─────────────────────────
+
+_RE_MAIL = re.compile(r"^[^\s@,;]+@[^\s@,;]+\.[^\s@,;]+$")
+_RE_PERIODO = re.compile(r"^(0[1-9]|1[0-2])/20\d{2}$")
+_RE_FECHA = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def mail_valido(m):
+    return bool(_RE_MAIL.match((m or "").strip()))
+
+
+def _txt(v, maximo=1000):
+    """Texto libre: sin caracteres de control y con un largo máximo."""
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(v or "")).strip()[:maximo]
+
+
+def _dt(s):
+    return datetime.strptime(s, "%Y-%m-%d %H:%M:%S")
+
+
+def feriados():
+    return {r["fecha"] for r in db.q("SELECT fecha FROM as_feriados")}
+
+
+def habiles(inicio, fin, fer=None):
+    """Segundos transcurridos entre dos momentos contando solo días hábiles (sin sábados, domingos ni feriados)."""
+    fer = feriados() if fer is None else fer
+    if fin <= inicio:
+        return 0
+    total, cur = 0.0, inicio
+    while cur < fin:
+        sig = min(datetime(cur.year, cur.month, cur.day) + timedelta(days=1), fin)
+        if cur.weekday() < 5 and cur.strftime("%Y-%m-%d") not in fer:
+            total += (sig - cur).total_seconds()
+        cur = sig
+    return int(total)
+
+
+def _ver(t, fer, ahora=None):
+    """Agrega al ticket lo que se calcula: tardanza, tiempo hábil y si está por vencer o vencido."""
+    ahora = ahora or datetime.now()
+    ini, fin = _dt(t["inicio"]), _dt(t["fin"]) if t["fin"] else ahora
+    t["abierto"] = t["estatus"] in ABIERTOS
+    t["tardanza_seg"] = max(0, int((fin - ini).total_seconds()))
+    t["habil_seg"] = habiles(ini, fin, fer)
+    t["vencido"] = t["abierto"] and t["habil_seg"] > PLAZO_MAX
+    t["por_vencer"] = t["abierto"] and not t["vencido"] and t["habil_seg"] > PLAZO_ALERTA
+    for k in ("fb_hash", "evidencia_archivo"):
+        t.pop(k, None)
+    return t
+
+
+def _evento(c, tid, usuario, tipo, detalle):
+    c.execute("INSERT INTO as_eventos(ticket_id, fecha, usuario, tipo, detalle) VALUES (?,?,?,?,?)", (tid, ahora_txt(), usuario, tipo, detalle))
+
+
+def _numero(c, tabla, letra, donde="", par=()):
+    n = c.execute(f"SELECT COALESCE(MAX(CAST(SUBSTR(numero, 2) AS INTEGER)), 0) + 1 FROM {tabla} {donde}", par).fetchone()[0]
+    return f"{letra}{n:06d}"
+
+
+def _prof(c, cuenta):
+    p = c.execute("SELECT * FROM as_profesionales WHERE UPPER(cuenta)=?", (str(cuenta or "").strip().upper(),)).fetchone()
+    if not p:
+        raise ValueError("Elegí un profesional de la lista: esa cuenta no está en la base de profesionales.")
+    return dict(p)
+
+
+def _obra(c, nombre):
+    """Devuelve (obra social, referente, área). «No aplica» lleva el referente por defecto."""
+    nombre = _txt(nombre, 200)
+    if not nombre:
+        raise ValueError("Elegí la obra social o «No aplica».")
+    if nombre == SIN_OS:
+        return SIN_OS, REF_DEFECTO, ""
+    f = c.execute("SELECT nombre, ref_principal FROM financiadores WHERE nombre=?", (nombre,)).fetchone()
+    if not f:
+        raise ValueError("Esa obra social no está en el Portal de presentación.")
+    return f["nombre"], (f["ref_principal"] or REF_DEFECTO), AREA_OS
+
+
+def _categoria(c, nombre):
+    f = c.execute("SELECT nombre, area FROM as_categorias WHERE nombre=? AND activo=1", (_txt(nombre, 200),)).fetchone()
+    if not f:
+        raise ValueError("Elegí la categoría de la lista.")
+    return f["nombre"], f["area"]
+
+
+# ───────────────────────── bases ─────────────────────────
+
+def bases():
+    areas = {a["nombre"]: [] for a in db.q("SELECT nombre FROM as_areas ORDER BY nombre")}
+    for p in db.q("SELECT area, nombre, cargo FROM as_personas WHERE activo=1 ORDER BY nombre"):
+        areas.setdefault(p["area"], []).append({"nombre": p["nombre"], "cargo": p["cargo"] or ""})
+    return {
+        "profesionales": [{"cuenta": p["cuenta"], "nombre": p["nombre"], "especialidad": p["especialidad"] or "", "mail_ok": mail_valido(p["mail"])}
+                          for p in db.q("SELECT cuenta, nombre, especialidad, mail FROM as_profesionales ORDER BY nombre")],
+        "obras": [{"nombre": f["nombre"], "referente": f["ref_principal"] or REF_DEFECTO, "area": AREA_OS}
+                  for f in db.q("SELECT nombre, ref_principal FROM financiadores ORDER BY nombre")],
+        "categorias": db.q("SELECT nombre, area FROM as_categorias WHERE activo=1 ORDER BY nombre"),
+        "areas": areas, "origenes": list(ORIGENES), "tipos_aviso": list(TIPOS_AVISO), "sin_os": SIN_OS,
+        "mail_configurado": mail_configurado(),
+    }
+
+
+def importar_profesionales(contenido):
+    """Excel de la base de profesionales. Toma cuenta, nombre, perfil, mail, teléfono, CUIT, especialidad y arancel.
+    Si una cuenta viene repetida queda la primera fila (se prefiere la de un socio prestador) y se informa."""
+    try:
+        wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+    except Exception:
+        raise ValueError("No se pudo leer el archivo: debe ser un Excel (.xlsx).") from None
+    hoja = cab = None
+    for ws in wb.worksheets:
+        fila = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), None) or ()
+        nombres = [str(x or "").strip().lower() for x in fila]
+        if "nombre" in nombres and ("especialidad" in nombres):
+            hoja, cab = ws, nombres
+            break
+    if hoja is None:
+        raise ValueError("El archivo no tiene una solapa con las columnas Nombre y Especialidad.")
+
+    def col(*opciones):
+        for o in opciones:
+            for i, x in enumerate(cab):
+                if x == o or x.startswith(o):
+                    return i
+        return None
+
+    i_cta = col("cuenta", "vigil")
+    if i_cta is None:
+        i_cta = 0       # en la base del Colegio la cuenta es la primera columna
+    idx = {"nombre": col("nombre"), "perfil": col("perfil"), "mail": col("email", "mail"), "telefono": col("telefono", "teléfono"),
+           "especialidad": col("especialidad"), "arancel": col("arancel", "categoria")}
+    i_cuit = next((i for i, x in enumerate(cab) if x == "cuit"), None)
+    vistos, repetidas, sin_mail = {}, [], 0
+    for fila in hoja.iter_rows(min_row=2, values_only=True):
+        def v(i):
+            return "" if i is None or i >= len(fila) or fila[i] is None else str(fila[i]).strip()
+        cuenta = v(i_cta).upper()
+        if not cuenta or not v(idx["nombre"]):
+            continue
+        d = {"cuenta": cuenta[:20], "nombre": v(idx["nombre"])[:160], "perfil": v(idx["perfil"])[:60], "mail": v(idx["mail"])[:200],
+             "telefono": v(idx["telefono"])[:60], "cuit": re.sub(r"\D", "", v(i_cuit))[:11], "especialidad": v(idx["especialidad"])[:120],
+             "arancel": v(idx["arancel"])[:10]}
+        if cuenta in vistos:
+            repetidas.append(cuenta)
+            if "PRESTADOR" in d["perfil"].upper() and "PRESTADOR" not in vistos[cuenta]["perfil"].upper():
+                vistos[cuenta] = d
+            continue
+        vistos[cuenta] = d
+    if not vistos:
+        raise ValueError("El archivo no tiene profesionales para importar.")
+    nuevas = 0
+    with db.tx() as c:
+        for d in vistos.values():
+            sin_mail += not mail_valido(d["mail"])
+            ya = c.execute("SELECT id FROM as_profesionales WHERE cuenta=?", (d["cuenta"],)).fetchone()
+            if ya:
+                c.execute("UPDATE as_profesionales SET nombre=?, perfil=?, mail=?, telefono=?, cuit=?, especialidad=?, arancel=?, actualizado=? WHERE id=?",
+                          (d["nombre"], d["perfil"], d["mail"], d["telefono"], d["cuit"], d["especialidad"], d["arancel"], ahora_txt(), ya["id"]))
+            else:
+                nuevas += 1
+                c.execute("INSERT INTO as_profesionales(cuenta, nombre, perfil, mail, telefono, cuit, especialidad, arancel, actualizado) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (d["cuenta"], d["nombre"], d["perfil"], d["mail"], d["telefono"], d["cuit"], d["especialidad"], d["arancel"], ahora_txt()))
+    return {"profesionales": len(vistos), "nuevos": nuevas, "actualizados": len(vistos) - nuevas,
+            "repetidas": sorted(set(repetidas)), "sin_mail_valido": sin_mail}
+
+
+def importar_personas(contenido):
+    """Excel con las columnas Persona, Cargo y Area (y Mail, si está). Agrega o actualiza; no borra."""
+    try:
+        wb = load_workbook(io.BytesIO(contenido), read_only=True, data_only=True)
+    except Exception:
+        raise ValueError("No se pudo leer el archivo: debe ser un Excel (.xlsx).") from None
+    ws = wb.worksheets[0]
+    cab = [str(x or "").strip().lower() for x in (next(ws.iter_rows(min_row=1, max_row=1, values_only=True), None) or ())]
+    try:
+        i_p, i_a = cab.index("persona"), next(i for i, x in enumerate(cab) if x in ("area", "área"))
+    except (ValueError, StopIteration):
+        raise ValueError("El archivo debe tener las columnas Persona, Cargo y Area.") from None
+    i_c = cab.index("cargo") if "cargo" in cab else None
+    i_m = next((i for i, x in enumerate(cab) if x in ("mail", "email", "correo")), None)
+    n = 0
+    with db.tx() as c:
+        areas = {norm(a["nombre"]): a["nombre"] for a in c.execute("SELECT nombre FROM as_areas").fetchall()}
+        for f in ws.iter_rows(min_row=2, values_only=True):
+            def v(i):
+                return "" if i is None or i >= len(f) or f[i] is None else str(f[i]).strip()
+            if not v(i_p) or not v(i_a):
+                continue
+            area = areas.get(norm(v(i_a)))
+            if not area:
+                area = v(i_a)[:80]
+                c.execute("INSERT INTO as_areas(nombre) VALUES (?)", (area,))
+                areas[norm(area)] = area
+            mail = v(i_m) if mail_valido(v(i_m)) else ""
+            c.execute("INSERT INTO as_personas(area, nombre, cargo, mail) VALUES (?,?,?,?) ON CONFLICT(area, nombre) DO UPDATE SET cargo=excluded.cargo, "
+                      "mail=CASE WHEN excluded.mail<>'' THEN excluded.mail ELSE as_personas.mail END, activo=1",
+                      (area, v(i_p)[:160], v(i_c)[:60], mail))
+            n += 1
+    if not n:
+        raise ValueError("El archivo no tiene personas para importar.")
+    return {"personas": n}
+
+
+def norm(t):
+    import unicodedata
+    return "".join(ch for ch in unicodedata.normalize("NFD", str(t or "")) if unicodedata.category(ch) != "Mn").lower().strip()
+
+
+# ───────────────────────── tickets ─────────────────────────
+
+def crear_ticket(d, usuario):
+    tipo = d.get("tipo")
+    if tipo not in TIPOS:
+        raise ValueError("Indicá si es una consulta o un reclamo.")
+    origen = d.get("origen")
+    if origen not in ORIGENES:
+        raise ValueError("Elegí el origen.")
+    desc = _txt(d.get("descripcion"))
+    if origen == ORIGEN_DERIVACION and not desc:
+        raise ValueError("La descripción es obligatoria cuando el origen es una derivación.")
+    with db.tx() as c:
+        p = _prof(c, d.get("cuenta"))
+        os_, ref, area_os = _obra(c, d.get("os"))
+        cat, area = _categoria(c, d.get("categoria"))
+        ya = c.execute(f"SELECT id, numero, veces FROM as_tickets WHERE tipo=? AND cuenta=? AND categoria=? AND estatus IN ({','.join('?' * len(ABIERTOS))})",
+                       (tipo, p["cuenta"], cat, *ABIERTOS)).fetchone()
+        if ya:      # mismo profesional, mismo tema y todavía abierto: es la misma consulta hecha otra vez
+            c.execute("UPDATE as_tickets SET veces=veces+1 WHERE id=?", (ya["id"],))
+            _evento(c, ya["id"], usuario, "Reiteración", f"El profesional volvió a contactar por el mismo tema ({ya['veces'] + 1} veces en total) · origen: {origen}"
+                    + (f" · {desc}" if desc else ""))
+            return {"id": ya["id"], "numero": ya["numero"], "reiteracion": True, "veces": ya["veces"] + 1}
+        numero = _numero(c, "as_tickets", tipo[0], "WHERE tipo=?", (tipo,))
+        ahora = ahora_txt()
+        cur = c.execute("INSERT INTO as_tickets(numero, tipo, cuenta, profesional, especialidad, os, ref_os, area_os, origen, categoria, area, descripcion, "
+                        "estatus, inicio, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (numero, tipo, p["cuenta"], p["nombre"], p["especialidad"], os_, ref, area_os, origen, cat, area, desc, "Abierto", ahora, usuario))
+        tid = cur.lastrowid
+        _evento(c, tid, usuario, "Ingresado", f"Cargado por {usuario} · origen: {origen}")
+        _evento(c, tid, "sistema", "Abierto", "Pasa a Abierto automáticamente. Plazo máximo: 2 días hábiles.")
+    return {"id": tid, "numero": numero, "reiteracion": False}
+
+
+def _abierto(c, tid):
+    t = c.execute("SELECT * FROM as_tickets WHERE id=?", (tid,)).fetchone()
+    if not t:
+        raise LookupError("Ticket inexistente.")
+    if t["estatus"] not in ABIERTOS:
+        raise ValueError("El ticket ya está cerrado: no se puede modificar.")
+    return dict(t)
+
+
+def modificar_ticket(tid, d, usuario):
+    origen = d.get("origen")
+    if origen not in ORIGENES:
+        raise ValueError("Elegí el origen.")
+    desc = _txt(d.get("descripcion"))
+    if origen == ORIGEN_DERIVACION and not desc:
+        raise ValueError("La descripción es obligatoria cuando el origen es una derivación.")
+    with db.tx() as c:
+        t = _abierto(c, tid)
+        p = _prof(c, d.get("cuenta"))
+        os_, ref, area_os = _obra(c, d.get("os"))
+        cat, area = _categoria(c, d.get("categoria"))
+        otro = c.execute(f"SELECT numero FROM as_tickets WHERE id<>? AND tipo=? AND cuenta=? AND categoria=? AND estatus IN ({','.join('?' * len(ABIERTOS))})",
+                         (tid, t["tipo"], p["cuenta"], cat, *ABIERTOS)).fetchone()
+        if otro:
+            raise ValueError(f"Ese profesional ya tiene abierto el ticket {otro['numero']} por el mismo tema.")
+        nuevo = {"cuenta": p["cuenta"], "profesional": p["nombre"], "especialidad": p["especialidad"], "os": os_, "ref_os": ref, "area_os": area_os,
+                 "origen": origen, "categoria": cat, "area": area, "descripcion": desc}
+        rotulo = {"profesional": "profesional", "os": "obra social", "origen": "origen", "categoria": "categoría", "descripcion": "descripción"}
+        cambios = [f"{rotulo[k]}: {t[k] or '—'} → {nuevo[k] or '—'}" for k in rotulo if (t[k] or "") != (nuevo[k] or "")]
+        if not cambios:
+            raise ValueError("No cambiaste ningún dato.")
+        c.execute(f"UPDATE as_tickets SET {','.join(k + '=?' for k in nuevo)} WHERE id=?", list(nuevo.values()) + [tid])
+        _evento(c, tid, usuario, "Datos modificados", " · ".join(cambios))
+    return {"numero": t["numero"], "cambios": cambios}
+
+
+def derivar(tid, d, usuario):
+    with db.tx() as c:
+        t = _abierto(c, tid)
+        if not d.get("derivar"):
+            _evento(c, tid, usuario, "Sin derivación", f"No precisa derivación: sigue en {t['estatus']}")
+            return {"numero": t["numero"], "estatus": t["estatus"]}
+        area = c.execute("SELECT nombre FROM as_areas WHERE nombre=?", (_txt(d.get("area"), 80),)).fetchone()
+        if not area:
+            raise ValueError("Elegí el área a la que se deriva.")
+        persona = _txt(d.get("persona"), 160)
+        if persona and not c.execute("SELECT 1 FROM as_personas WHERE area=? AND nombre=? AND activo=1", (area["nombre"], persona)).fetchone():
+            raise ValueError("Esa persona no pertenece al área elegida.")
+        c.execute("UPDATE as_tickets SET estatus='Derivado', deriv_area=?, deriv_persona=? WHERE id=?", (area["nombre"], persona, tid))
+        _evento(c, tid, usuario, "Derivado", "Derivado a " + area["nombre"] + (f" · {persona}" if persona else ""))
+    return {"numero": t["numero"], "estatus": "Derivado", "area": area["nombre"], "persona": persona}
+
+
+def registrar_accion(tid, texto, usuario):
+    texto = _txt(texto)
+    if len(texto) < 5:
+        raise ValueError("Detallá la acción (al menos 5 caracteres).")
+    with db.tx() as c:
+        t = _abierto(c, tid)
+        c.execute("INSERT INTO as_acciones(ticket_id, fecha, usuario, texto) VALUES (?,?,?,?)", (tid, ahora_txt(), usuario, texto))
+        c.execute("UPDATE as_tickets SET estatus='En tratamiento' WHERE id=?", (tid,))
+        _evento(c, tid, usuario, "En tratamiento", texto)
+    return {"numero": t["numero"]}
+
+
+def editar_accion(aid, texto, usuario):
+    """Las acciones no se eliminan. Se puede corregir el texto: la fecha original no cambia y queda el texto anterior en la trazabilidad."""
+    texto = _txt(texto)
+    if len(texto) < 5:
+        raise ValueError("Detallá la acción (al menos 5 caracteres).")
+    with db.tx() as c:
+        a = c.execute("SELECT * FROM as_acciones WHERE id=?", (aid,)).fetchone()
+        if not a:
+            raise LookupError("Acción inexistente.")
+        t = _abierto(c, a["ticket_id"])
+        if a["texto"] == texto:
+            raise ValueError("No cambiaste el texto.")
+        c.execute("UPDATE as_acciones SET texto=?, editada=? WHERE id=?", (texto, ahora_txt(), aid))
+        _evento(c, t["id"], usuario, "Acción modificada", f"Antes: «{a['texto']}» · Ahora: «{texto}»")
+    return {"numero": t["numero"], "antes": a["texto"]}
+
+
+FIRMAS = {"pdf": (b"%PDF-",), "png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",)}
+
+
+def _validar_evidencia(nombre, contenido):
+    ext = (nombre or "").rsplit(".", 1)[-1].lower() if "." in (nombre or "") else ""
+    if ext not in FIRMAS:
+        raise ValueError("La evidencia debe ser un archivo PDF, PNG o JPG.")
+    if not contenido:
+        raise ValueError("El archivo de evidencia está vacío.")
+    if len(contenido) > MAX_EVIDENCIA:
+        raise ValueError("La evidencia supera los 5 MB.")
+    if not any(contenido.startswith(f) for f in FIRMAS[ext]):
+        raise ValueError("El contenido del archivo no corresponde a un PDF, PNG o JPG.")
+    return "jpg" if ext == "jpeg" else ext
+
+
+def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario, url_base):
+    respuesta = _txt(respuesta, 2000)
+    falta = []
+    if len(respuesta) < 10:
+        falta.append("detallá la respuesta dada al profesional (al menos 10 caracteres)")
+    if not confirmado:
+        falta.append("marcá que el interesado confirmó la recepción")
+    if not nombre_archivo:
+        falta.append("adjuntá la evidencia")
+    if falta:
+        raise ValueError("No se puede cerrar: " + "; ".join(falta) + ".")
+    ext = _validar_evidencia(nombre_archivo, contenido)
+    archivo = f"{uuid.uuid4().hex}.{ext}"      # nombre al azar: el nombre original solo se guarda como texto
+    ruta = os.path.join(DIR_EVIDENCIAS, archivo)
+    token = secrets.token_urlsafe(32)
+    with db.tx() as c:
+        t = _abierto(c, tid)
+        with open(ruta, "wb") as f:
+            f.write(contenido)
+        os.chmod(ruta, 0o600)
+        ahora = ahora_txt()
+        vence = (datetime.now() + timedelta(days=ENCUESTA_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+        p = c.execute("SELECT mail FROM as_profesionales WHERE cuenta=?", (t["cuenta"],)).fetchone()
+        mail = (p["mail"] or "").strip() if p else ""
+        con_mail = mail_valido(mail)
+        nombre_limpio = re.sub(r"[^\w .()-]", "_", os.path.basename(nombre_archivo))[:120]
+        c.execute("UPDATE as_tickets SET estatus='Cerrado', fin=?, respuesta=?, evidencia_archivo=?, evidencia_nombre=?, cerrado_por=?, fb_hash=?, fb_vence=?, "
+                  "mail_cierre=? WHERE id=?",
+                  (ahora, respuesta, archivo, nombre_limpio, usuario, hashlib.sha256(token.encode()).hexdigest() if con_mail else None, vence if con_mail else None,
+                   "pendiente" if con_mail else "sin mail válido", tid))
+        _evento(c, tid, usuario, "Cerrado", f"{respuesta} · evidencia: {nombre_limpio}")
+        if not con_mail:
+            _evento(c, tid, "sistema", "Mail no enviado", "El profesional no tiene un mail válido en la base de profesionales")
+    if con_mail:
+        tipo = t["tipo"].lower()
+        cuerpo = (f"Estimado/a {t['profesional']}:\n\nSu {tipo} {t['numero']} fue cerrado y está resuelto.\n\nRespuesta:\n{respuesta}\n\n"
+                  f"¿Cuál es su satisfacción con la gestión de su {tipo}? Puntúe del 1 (muy malo) al 5 (excelente) y, si quiere, deje un comentario:\n"
+                  f"{url_base.rstrip('/')}/encuesta/{token}\n\nEl enlace vale por {ENCUESTA_DIAS} días y se puede usar una sola vez.\n\nAtención al socio")
+        enviar_mail([mail], f"Su {tipo} {t['numero']} fue resuelto", cuerpo, t["numero"], al_terminar=lambda estado: _mail_cierre(tid, estado))
+    return {"numero": t["numero"], "mail": con_mail}
+
+
+def _mail_cierre(tid, estado):
+    with db.tx() as c:
+        c.execute("UPDATE as_tickets SET mail_cierre=? WHERE id=?", (estado, tid))
+        _evento(c, tid, "sistema", "Mail al profesional" if estado == "enviado" else "Mail no enviado",
+                "Aviso de cierre con la encuesta de satisfacción" if estado == "enviado" else
+                ("El envío de mails no está configurado" if estado == "sin configurar" else "Falló el envío del aviso de cierre"))
+
+
+def ruta_evidencia(tid):
+    t = db.q1("SELECT evidencia_archivo, evidencia_nombre, numero FROM as_tickets WHERE id=?", (tid,))
+    if not t or not t["evidencia_archivo"] or not re.fullmatch(r"[0-9a-f]{32}\.(pdf|png|jpg)", t["evidencia_archivo"]):
+        return None
+    ruta = os.path.join(DIR_EVIDENCIAS, t["evidencia_archivo"])
+    return (ruta, t["evidencia_nombre"] or t["evidencia_archivo"], t["numero"]) if os.path.isfile(ruta) else None
+
+
+def listar_tickets(f):
+    sql, par = "SELECT * FROM as_tickets WHERE 1=1", []
+    if f.get("tipo") in TIPOS:
+        sql, par = sql + " AND tipo=?", par + [f["tipo"]]
+    if f.get("estatus") in ABIERTOS + ("Cerrado",):
+        sql, par = sql + " AND estatus=?", par + [f["estatus"]]
+    elif f.get("estatus") in ("Vencido", "Abiertos"):
+        sql, par = sql + f" AND estatus IN ({','.join('?' * len(ABIERTOS))})", par + list(ABIERTOS)
+    if f.get("area"):
+        sql, par = sql + " AND area=?", par + [f["area"]]
+    for k, op in (("desde", ">="), ("hasta", "<=")):
+        if f.get(k):
+            if not _RE_FECHA.match(f[k]):
+                raise ValueError("Las fechas del filtro deben ser válidas.")
+            sql, par = sql + f" AND SUBSTR(inicio, 1, 10) {op} ?", par + [f[k]]
+    if f.get("q"):
+        b = "%" + _txt(f["q"], 80).replace("%", "").replace("_", "") + "%"
+        sql, par = sql + " AND (numero LIKE ? OR cuenta LIKE ? OR profesional LIKE ? OR categoria LIKE ? OR os LIKE ?)", par + [b] * 5
+    fer, ahora = feriados(), datetime.now()
+    filas = [_ver(t, fer, ahora) for t in db.q(sql + " ORDER BY id DESC", par)]
+    if f.get("estatus") == "Vencido":
+        filas = [t for t in filas if t["vencido"]]
+    return filas
+
+
+def detalle_ticket(tid):
+    t = db.q1("SELECT * FROM as_tickets WHERE id=?", (tid,))
+    if not t:
+        raise LookupError("Ticket inexistente.")
+    tiene = bool(t["evidencia_archivo"])
+    t = _ver(t, feriados())
+    t["tiene_evidencia"] = tiene
+    p = db.q1("SELECT mail FROM as_profesionales WHERE cuenta=?", (t["cuenta"],))
+    t["mail_ok"] = bool(p and mail_valido(p["mail"]))
+    t["eventos"] = db.q("SELECT fecha, usuario, tipo, detalle FROM as_eventos WHERE ticket_id=? ORDER BY id", (tid,))
+    t["acciones"] = db.q("SELECT id, fecha, usuario, texto, editada FROM as_acciones WHERE ticket_id=? ORDER BY id", (tid,))
+    return t
+
+
+def panel(desde="", hasta=""):
+    f = {"desde": desde, "hasta": hasta}
+    ts = listar_tickets(f)
+    abi, cer = [t for t in ts if t["abierto"]], [t for t in ts if not t["abierto"]]
+    prom = lambda xs, k: (sum(t[k] for t in xs) / len(xs)) if xs else 0
+
+    def top(xs, clave, n=5):
+        m = {}
+        for t in xs:
+            m[clave(t)] = m.get(clave(t), 0) + 1
+        return sorted(m.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+
+    unicas = lambda tipo: len({(t["cuenta"], t["categoria"]) for t in ts if t["tipo"] == tipo})
+    por_area = {}
+    for t in abi:
+        por_area.setdefault(t["area"], []).append(t["tardanza_seg"])
+    mora = sorted(({"area": a, "seg": sum(v) / len(v), "abiertos": len(v)} for a, v in por_area.items()), key=lambda x: -x["seg"])[:5]
+    notas = [t["fb_nota"] for t in ts if t["fb_nota"]]
+    area_top = top(ts, lambda t: t["area"], 1)
+    corto = lambda t: {k: t[k] for k in ("id", "numero", "tipo", "profesional", "categoria", "area", "estatus", "tardanza_seg", "vencido", "por_vencer", "inicio")}
+    return {
+        "consultas": unicas("Consulta"), "contactos_consultas": sum(t["veces"] for t in ts if t["tipo"] == "Consulta"),
+        "reclamos": unicas("Reclamo"), "contactos_reclamos": sum(t["veces"] for t in ts if t["tipo"] == "Reclamo"),
+        "respuesta_seg": prom(cer, "tardanza_seg"), "cerrados": len(cer), "abiertos": len(abi), "vencidos": sum(t["vencido"] for t in abi),
+        "mora_seg": prom(abi, "tardanza_seg"), "area_top": {"area": area_top[0][0], "tickets": area_top[0][1]} if area_top else None,
+        "pendientes": [{"tema": k[0], "tipo": k[1], "tickets": n} for k, n in top(abi, lambda t: (t["categoria"], t["tipo"]))],
+        "mora_areas": mora,
+        "ultimos": [corto(t) for t in sorted(abi, key=lambda t: t["inicio"], reverse=True)[:5]],
+        "mas_vencidos": [corto(t) for t in sorted((t for t in abi if t["vencido"]), key=lambda t: -t["habil_seg"])[:5]],
+        "satisfaccion": {"promedio": sum(notas) / len(notas) if notas else None, "respuestas": len(notas), "por_nota": {n: notas.count(n) for n in (5, 4, 3, 2, 1)}},
+    }
+
+
+# ───────────────────────── encuesta de satisfacción (pública, con enlace de un solo uso) ─────────────────────────
+
+def _por_token(c, token):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{30,64}", token or ""):
+        return None
+    return c.execute("SELECT id, numero, tipo, fb_vence, fb_nota FROM as_tickets WHERE fb_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+
+
+def encuesta_info(token):
+    """Solo dice a qué ticket corresponde y si todavía se puede responder: no muestra ningún otro dato."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{30,64}", token or ""):
+        return None
+    t = db.q1("SELECT numero, tipo, fb_vence, fb_nota FROM as_tickets WHERE fb_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
+    if not t:
+        return None
+    return {"numero": t["numero"], "tipo": t["tipo"], "respondida": t["fb_nota"] is not None, "vencida": t["fb_vence"] < ahora_txt()}
+
+
+def encuesta_responder(token, nota, comentario):
+    try:
+        nota = int(nota)
+    except (TypeError, ValueError):
+        nota = 0
+    if nota not in (1, 2, 3, 4, 5):
+        raise ValueError("Elegí un puntaje del 1 al 5.")
+    with db.tx() as c:
+        t = _por_token(c, token)
+        if not t:
+            raise LookupError("El enlace no es válido.")
+        if t["fb_nota"] is not None:
+            raise ValueError("Esta encuesta ya fue respondida. ¡Gracias!")
+        if t["fb_vence"] < ahora_txt():
+            raise ValueError("El enlace de la encuesta venció.")
+        c.execute("UPDATE as_tickets SET fb_nota=?, fb_comentario=?, fb_fecha=? WHERE id=?", (nota, _txt(comentario, 500), ahora_txt(), t["id"]))
+        _evento(c, t["id"], "profesional", "Encuesta respondida", f"Puntaje {nota} de 5")
+    return {"numero": t["numero"], "nota": nota}
+
+
+# ───────────────────────── avisos y devoluciones ─────────────────────────
+
+def _fecha_dia(v, rotulo):
+    v = str(v or "").strip()
+    if not _RE_FECHA.match(v):
+        raise ValueError(f"Cargá {rotulo}.")
+    try:
+        datetime.strptime(v, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError(f"La fecha de {rotulo} no es válida.") from None
+    return v
+
+
+def crear_aviso(d, usuario):
+    tipo = d.get("tipo")
+    if tipo not in TIPOS_AVISO:
+        raise ValueError("Elegí el tipo de aviso.")
+    v = {"cuenta": None, "profesional": None, "os": None, "periodo": None, "vence": None, "ref_fin": None, "fecha_pago": None}
+    with db.tx() as c:
+        if tipo != TIPOS_AVISO[2]:
+            p = _prof(c, d.get("cuenta"))
+            v["cuenta"], v["profesional"] = p["cuenta"], p["nombre"]
+        if tipo != TIPOS_AVISO[1]:
+            os_, _, _ = _obra(c, d.get("os"))
+            if os_ == SIN_OS:
+                raise ValueError("Elegí la obra social.")
+            v["os"] = os_
+        if tipo == TIPOS_AVISO[0]:
+            if not _RE_PERIODO.match(str(d.get("periodo") or "")):
+                raise ValueError("El período debe tener el formato MM/AAAA.")
+            v["periodo"] = d["periodo"]
+        if tipo == TIPOS_AVISO[1]:
+            v["vence"] = _fecha_dia(d.get("vence"), "la fecha de vencimiento")
+        if tipo == TIPOS_AVISO[2]:
+            v["ref_fin"] = _txt(d.get("ref_fin"), 120)
+            if not v["ref_fin"]:
+                raise ValueError("Indicá el referente del financiador que lo informa.")
+            v["fecha_pago"] = _fecha_dia(d.get("fecha_pago"), "la fecha de pago informada")
+        numero = _numero(c, "as_avisos", "N")
+        c.execute("INSERT INTO as_avisos(numero, tipo, cuenta, profesional, os, periodo, vence, ref_fin, fecha_pago, inicio, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                  (numero, tipo, v["cuenta"], v["profesional"], v["os"], v["periodo"], v["vence"], v["ref_fin"], v["fecha_pago"], ahora_txt(), usuario))
+    return {"numero": numero, **{k: x for k, x in v.items() if x}}
+
+
+def finalizar_aviso(aid, usuario):
+    with db.tx() as c:
+        a = c.execute("SELECT * FROM as_avisos WHERE id=?", (aid,)).fetchone()
+        if not a:
+            raise LookupError("Aviso inexistente.")
+        if a["fin"]:
+            raise ValueError("Ese aviso ya está finalizado.")
+        c.execute("UPDATE as_avisos SET fin=?, cerrado_por=? WHERE id=?", (ahora_txt(), usuario, aid))
+    return {"numero": a["numero"], "tipo": a["tipo"]}
+
+
+def listar_avisos():
+    return db.q("SELECT * FROM as_avisos ORDER BY id DESC")
+
+
+def crear_devolucion(d, usuario):
+    if not _RE_PERIODO.match(str(d.get("periodo") or "")):
+        raise ValueError("El período debe tener el formato MM/AAAA.")
+    motivo = _txt(d.get("motivo"))
+    if len(motivo) < 5:
+        raise ValueError("Detallá el motivo de la devolución.")
+    with db.tx() as c:
+        p = _prof(c, d.get("cuenta"))
+        os_, _, _ = _obra(c, d.get("os"))
+        if os_ == SIN_OS:
+            raise ValueError("Elegí la obra social.")
+        numero = _numero(c, "as_devoluciones", "D")
+        c.execute("INSERT INTO as_devoluciones(numero, cuenta, profesional, os, periodo, motivo, solicitud, creado_por) VALUES (?,?,?,?,?,?,?,?)",
+                  (numero, p["cuenta"], p["nombre"], os_, d["periodo"], motivo, ahora_txt(), usuario))
+    return {"numero": numero, "cuenta": p["cuenta"], "os": os_, "periodo": d["periodo"]}
+
+
+def _dev_abierta(c, did):
+    d = c.execute("SELECT * FROM as_devoluciones WHERE id=?", (did,)).fetchone()
+    if not d:
+        raise LookupError("Devolución inexistente.")
+    if d["retiro"]:
+        raise ValueError("Esa devolución ya está cerrada.")
+    return d
+
+
+def agregar_gestion(did, texto, usuario):
+    texto = _txt(texto)
+    if len(texto) < 5:
+        raise ValueError("Detallá la gestión.")
+    with db.tx() as c:
+        d = _dev_abierta(c, did)
+        c.execute("INSERT INTO as_gestiones(devolucion_id, fecha, usuario, texto) VALUES (?,?,?,?)", (did, ahora_txt(), usuario, texto))
+    return {"numero": d["numero"]}
+
+
+def registrar_retiro(did, fecha, usuario):
+    fecha = _fecha_dia(fecha, "la fecha de retiro")
+    with db.tx() as c:
+        d = _dev_abierta(c, did)
+        if fecha > datetime.now().strftime("%Y-%m-%d") or fecha < d["solicitud"][:10]:
+            raise ValueError("La fecha de retiro no puede ser futura ni anterior a la solicitud.")
+        c.execute("UPDATE as_devoluciones SET retiro=?, cerrado_por=? WHERE id=?", (fecha, usuario, did))
+    return {"numero": d["numero"], "retiro": fecha}
+
+
+def listar_devoluciones():
+    filas = db.q("SELECT * FROM as_devoluciones ORDER BY id DESC")
+    gest = {}
+    for g in db.q("SELECT devolucion_id, fecha, usuario, texto FROM as_gestiones ORDER BY id"):
+        gest.setdefault(g["devolucion_id"], []).append(g)
+    for f in filas:
+        f["gestiones"] = gest.get(f["id"], [])
+    return filas
+
+
+# ───────────────────────── configuración ─────────────────────────
+
+def config():
+    return {"areas": db.q("SELECT id, nombre FROM as_areas ORDER BY nombre"),
+            "personas": db.q("SELECT id, area, nombre, cargo, mail, activo FROM as_personas ORDER BY area, nombre"),
+            "categorias": db.q("SELECT id, nombre, area, activo FROM as_categorias ORDER BY nombre"),
+            "feriados": db.q("SELECT fecha, nombre FROM as_feriados ORDER BY fecha"),
+            "jefatura_mail": db.scalar("SELECT valor FROM as_config WHERE clave='jefatura_mail'") or "",
+            "profesionales": db.scalar("SELECT COUNT(*) FROM as_profesionales"),
+            "sin_mail": sum(not mail_valido(p["mail"]) for p in db.q("SELECT mail FROM as_profesionales")),
+            "mail_configurado": mail_configurado(), "mail_desde": os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER", "")}
+
+
+def guardar_persona(d):
+    area, nombre = _txt(d.get("area"), 80), _txt(d.get("nombre"), 160)
+    mail = _txt(d.get("mail"), 200)
+    if not nombre:
+        raise ValueError("El nombre es obligatorio.")
+    if mail and not mail_valido(mail):
+        raise ValueError("El mail no es válido.")
+    with db.tx() as c:
+        if not c.execute("SELECT 1 FROM as_areas WHERE nombre=?", (area,)).fetchone():
+            raise ValueError("Elegí un área de la lista.")
+        val = (area, nombre, _txt(d.get("cargo"), 60), mail, 1 if d.get("activo", True) else 0)
+        try:
+            if d.get("id"):
+                c.execute("UPDATE as_personas SET area=?, nombre=?, cargo=?, mail=?, activo=? WHERE id=?", val + (int(d["id"]),))
+            else:
+                c.execute("INSERT INTO as_personas(area, nombre, cargo, mail, activo) VALUES (?,?,?,?,?)", val)
+        except Exception as e:
+            if "UNIQUE" in str(e):
+                raise ValueError("Esa persona ya está cargada en esa área.") from None
+            raise
+    return {"area": area, "nombre": nombre}
+
+
+def guardar_categoria(d):
+    nombre, area = _txt(d.get("nombre"), 200), _txt(d.get("area"), 80)
+    if len(nombre) < 4:
+        raise ValueError("Escribí el nombre de la categoría.")
+    with db.tx() as c:
+        if not c.execute("SELECT 1 FROM as_areas WHERE nombre=?", (area,)).fetchone():
+            raise ValueError("Elegí el área referente.")
+        try:
+            if d.get("id"):
+                c.execute("UPDATE as_categorias SET nombre=?, area=?, activo=? WHERE id=?", (nombre, area, 1 if d.get("activo", True) else 0, int(d["id"])))
+            else:
+                c.execute("INSERT INTO as_categorias(nombre, area) VALUES (?,?)", (nombre, area))
+        except Exception as e:
+            if "UNIQUE" in str(e):
+                raise ValueError("Ya existe una categoría con ese nombre.") from None
+            raise
+    return {"nombre": nombre, "area": area}
+
+
+def guardar_area(nombre):
+    nombre = _txt(nombre, 80)
+    if len(nombre) < 3:
+        raise ValueError("Escribí el nombre del área.")
+    with db.tx() as c:
+        if c.execute("SELECT 1 FROM as_areas WHERE LOWER(nombre)=LOWER(?)", (nombre,)).fetchone():
+            raise ValueError("Esa área ya existe.")
+        c.execute("INSERT INTO as_areas(nombre) VALUES (?)", (nombre,))
+    return {"nombre": nombre}
+
+
+def guardar_feriado(fecha, nombre, quitar=False):
+    fecha = _fecha_dia(fecha, "la fecha del feriado")
+    with db.tx() as c:
+        if quitar:
+            c.execute("DELETE FROM as_feriados WHERE fecha=?", (fecha,))
+        else:
+            c.execute("INSERT INTO as_feriados(fecha, nombre) VALUES (?,?) ON CONFLICT(fecha) DO UPDATE SET nombre=excluded.nombre", (fecha, _txt(nombre, 80)))
+    return {"fecha": fecha}
+
+
+def guardar_jefatura(mail):
+    mail = _txt(mail, 200)
+    if mail and not mail_valido(mail):
+        raise ValueError("El mail de la jefatura no es válido.")
+    with db.tx() as c:
+        c.execute("INSERT INTO as_config(clave, valor) VALUES ('jefatura_mail', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", (mail,))
+    return {"jefatura_mail": mail}
+
+
+# ───────────────────────── mails ─────────────────────────
+
+def mail_configurado():
+    return bool(os.environ.get("SMTP_HOST") and (os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER")))
+
+
+def _enviar(para, asunto, cuerpo):
+    host, puerto = os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", "587"))
+    usuario, clave = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
+    m = EmailMessage()
+    m["From"], m["To"], m["Subject"] = os.environ.get("SMTP_FROM") or usuario, ", ".join(para), asunto
+    m.set_content(cuerpo)
+    ctx = ssl.create_default_context()
+    if puerto == 465:
+        s = smtplib.SMTP_SSL(host, puerto, timeout=20, context=ctx)
+    else:
+        s = smtplib.SMTP(host, puerto, timeout=20)
+        s.starttls(context=ctx)      # nunca se manda la contraseña sin cifrar
+    try:
+        if usuario:
+            s.login(usuario, clave)
+        s.send_message(m)
+    finally:
+        s.quit()
+
+
+def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None):
+    """Envía en segundo plano y deja constancia en as_mails. Si el correo no está configurado, queda anotado como «sin configurar»."""
+    para = sorted({p.strip() for p in para if mail_valido(p)})
+    if not para:
+        return
+
+    def tarea():
+        estado, error = "enviado", ""
+        if not mail_configurado():
+            estado = "sin configurar"
+        else:
+            try:
+                _enviar(para, asunto, cuerpo)
+            except Exception as e:      # el fallo de un mail nunca interrumpe la gestión
+                estado, error = "error", type(e).__name__
+        try:
+            with db.tx() as c:
+                c.execute("INSERT INTO as_mails(fecha, para, asunto, ref, estado, error) VALUES (?,?,?,?,?,?)", (ahora_txt(), ", ".join(para), asunto, ref, estado, error))
+            if al_terminar:
+                al_terminar(estado)
+        except Exception:
+            pass
+
+    threading.Thread(target=tarea, daemon=True).start()
+
+
+def listar_mails():
+    return db.q("SELECT * FROM as_mails ORDER BY id DESC LIMIT 500")
+
+
+def revisar_alertas():
+    """Tickets abiertos con más de un día hábil: una sola alerta a quien lo cargó, a la jefatura y al área o persona derivada."""
+    fer, ahora = feriados(), datetime.now()
+    jefatura = db.scalar("SELECT valor FROM as_config WHERE clave='jefatura_mail'") or ""
+    for t in db.q(f"SELECT * FROM as_tickets WHERE alerta_enviada=0 AND estatus IN ({','.join('?' * len(ABIERTOS))})", ABIERTOS):
+        if habiles(_dt(t["inicio"]), ahora, fer) <= PLAZO_ALERTA:
+            continue
+        para = [jefatura, db.scalar("SELECT mail FROM usuarios WHERE usuario=?", (t["creado_por"],)) or ""]
+        if t["deriv_area"]:
+            if t["deriv_persona"]:
+                para.append(db.scalar("SELECT mail FROM as_personas WHERE area=? AND nombre=?", (t["deriv_area"], t["deriv_persona"])) or "")
+            else:
+                para += [p["mail"] or "" for p in db.q("SELECT mail FROM as_personas WHERE area=? AND activo=1", (t["deriv_area"],))]
+        with db.tx() as c:
+            c.execute("UPDATE as_tickets SET alerta_enviada=1 WHERE id=?", (t["id"],))
+            _evento(c, t["id"], "sistema", "Alerta de vencimiento", "Pasó un día hábil sin cerrarse: se avisa por mail que está por vencer.")
+        auditar("sistema", "", "atencion.alerta", entidad="ticket", entidad_id=t["numero"], detalle={"destinatarios": len([p for p in para if mail_valido(p)])})
+        enviar_mail(para, f"Ticket {t['numero']} próximo a vencer",
+                    f"El ticket {t['numero']} ({t['tipo'].lower()}) lleva más de un día hábil abierto y vence a los dos días.\n\n"
+                    f"Profesional: {t['cuenta']} · {t['profesional']}\nCategoría: {t['categoria']}\nÁrea referente: {t['area']}\n"
+                    f"Estatus: {t['estatus']}" + (f"\nDerivado a: {t['deriv_area']} {t['deriv_persona'] or ''}" if t["deriv_area"] else "") +
+                    "\n\nIngresá a la aplicación, sección Atención al socio, para gestionarlo.", t["numero"])
+
+
+def _ciclo():
+    while True:
+        try:
+            revisar_alertas()
+        except Exception as e:
+            try:
+                auditar("sistema", "", "atencion.alerta_error", detalle={"error": type(e).__name__})
+            except Exception:
+                pass
+        time.sleep(600)
+
+
+def iniciar():
+    preparar()
+    threading.Thread(target=_ciclo, daemon=True).start()

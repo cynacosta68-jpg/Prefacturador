@@ -125,6 +125,8 @@ $("#salir").onclick = $("#salir0").onclick = salir;
 $("#volver").onclick = () => iniciar();
 $("#miClave").onclick = () => cambiarClave(false);
 $$("[data-global]").forEach(b => b.onclick = () => abrir(null, b.dataset.global));
+$("#volverMenu").onclick = () => { S.inicioVista = "menu"; iniciar(); };
+const ROLES = { admin: "Administrador", operador: "Operador de facturación", atencion: "Operador de Atención al socio" };
 
 function cambiarClave(obligatorio) {
   modal(`<h3>${obligatorio ? "Tenés que cambiar tu contraseña para continuar" : "Cambiar contraseña"}</h3>
@@ -145,34 +147,62 @@ function cambiarClave(obligatorio) {
 async function iniciar() {
   clearInterval(S.pollBot);
   try { S.me = await api("/api/me"); } catch (e) { return mostrarLogin(); }
-  S.os = null;
+  S.os = null; S.modo = null;
   pantalla("inicio");
-  $("#quien").textContent = `${S.me.nombre || S.me.usuario} · ${S.me.rol === "admin" ? "Administrador" : "Operador"}`;
-  $("#adminZona").classList.toggle("oculto", S.me.rol !== "admin");
+  $("#quien").textContent = `${S.me.nombre || S.me.usuario} · ${ROLES[S.me.rol] || S.me.rol}`;
+  // El operador de Atención al socio no entra a la facturación: no ve esa tarjeta
+  const factura = S.me.rol !== "atencion";
+  if (!factura) S.inicioVista = "menu";
+  const enPre = S.inicioVista === "prefact";
+  $("#iniMenu").classList.toggle("oculto", enPre);
+  $("#iniPrefact").classList.toggle("oculto", !enPre);
+  $("#adminZona").classList.toggle("oculto", S.me.rol !== "admin" || enPre);
+  const tot = Object.values(S.me.resumen).reduce((a, r) => ({ p: a.p + r.prefact, f: a.f + r.facturacion }), { p: 0, f: 0 });
+  $("#tarjetasMenu").innerHTML = (factura ? `<button data-menu="prefact"><strong>Pre-facturación</strong><small>Facturación a las obras sociales y Portal de presentación</small>
+      <span class="datos"><span><b>${miles(tot.p)}</b>en pre-facturación</span><span><b>${miles(tot.f)}</b>en facturación</span></span></button>` : "")
+    + `<button data-menu="atencion"><strong>Atención al socio</strong><small>Consultas, reclamos, avisos y devoluciones${S.me.atencion_gestiona ? "" : " · solo consulta"}</small>
+      <span class="datos" id="menuAS"><span><b>—</b>tickets abiertos</span><span><b>—</b>vencidos</span></span></button>
+    <button data-menu="tareas" class="proximamente" aria-disabled="true"><strong>Seguimiento de tareas</strong><small>Tareas del equipo de administración</small>
+      <span class="datos"><span class="prox">Próximamente…</span></span></button>`;
+  $$("#tarjetasMenu button").forEach(b => b.onclick = () => {
+    if (b.dataset.menu === "prefact") { S.inicioVista = "prefact"; iniciar(); }
+    else if (b.dataset.menu === "atencion") abrir(null, "as_panel");
+    else toast("Seguimiento de tareas: próximamente…");
+  });
+  api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span>`; }).catch(() => {});
   $("#tarjetasOS").innerHTML = Object.keys(NOMBRES).filter(k => S.me.obras[k]).map(k => {
     const r = S.me.resumen[k];
     return `<button data-os="${k}"><strong>${NOMBRES[k]}</strong><small>${esc(S.me.obras[k].nombre)}</small>
       <span class="datos"><span><b>${miles(r.prefact)}</b>en pre-facturación</span><span><b>${miles(r.facturacion)}</b>en facturación</span><span><b>${miles(r.templates)}</b>templates</span></span></button>`;
-  }).join("");
-  $$("#tarjetasOS button").forEach(b => b.onclick = () => abrir(b.dataset.os, "padron"));
+  }).join("") + (factura ? `<button data-portal="1"><strong>Portal de presentación</strong><small>Contactos, portales y modalidad de presentación de cada financiador</small>
+      <span class="datos"><span>Presentación a las obras sociales</span></span></button>` : "");
+  $$("#tarjetasOS button").forEach(b => b.onclick = () => b.dataset.portal ? abrir(null, "financiadores") : abrir(b.dataset.os, "padron"));
   if (S.me.debe_cambiar) cambiarClave(true);
 }
 
-const GLOBALES = { financiadores: "Portal de Financiadores", auditoria: "Auditoría", backups: "Copias de seguridad", archivo: "Archivo", usuarios: "Usuarios" };
+const GLOBALES = { financiadores: "Portal de presentación", auditoria: "Auditoría", backups: "Copias de seguridad", archivo: "Archivo", usuarios: "Usuarios" };
 // Las secciones de administración son solo para administradores; el Portal de Financiadores es para todos
-const globalesVisibles = () => Object.entries(GLOBALES).filter(([id]) => id === "financiadores" || (S.me && S.me.rol === "admin"));
+// El Portal de presentación se abre solo desde Pre-facturación; las de administración, juntas
+const globalesVisibles = () => S.sec === "financiadores" ? [["financiadores", GLOBALES.financiadores]]
+  : Object.entries(GLOBALES).filter(([id]) => id !== "financiadores" && S.me && S.me.rol === "admin");
+const esAtencion = sec => String(sec).startsWith("as_");
 
 function abrir(os, sec) {
   S.os = os;
+  S.modo = esAtencion(sec) ? "atencion" : null;
+  S.sec = sec;
+  S.inicioVista = os || sec === "financiadores" ? "prefact" : "menu";
   pantalla("app");
   $("#quien2").textContent = S.me.usuario;
-  $("#osLateral").textContent = os ? NOMBRES[os] : (sec === "financiadores" ? "Financiadores" : "Administración");
+  $("#osLateral").textContent = os ? NOMBRES[os] : S.modo ? "Atención al socio" : (sec === "financiadores" ? "Portal de presentación" : "Administración");
   $("#osActual").classList.toggle("oculto", !os);
   ir(sec);
 }
 
 async function contadores() {
-  if (!S.os) {
+  if (S.modo === "atencion") {
+    $("#nav").innerHTML = asVisibles().map(([id, n]) => `<button data-sec="${id}" class="${id === S.sec ? "activo" : ""}">${n}</button>`).join("");
+  } else if (!S.os) {
     $("#nav").innerHTML = globalesVisibles().map(([id, n]) => `<button data-sec="${id}" class="${id === S.sec ? "activo" : ""}">${n}</button>`).join("");
   } else {
     let r = {};
@@ -184,12 +214,13 @@ async function contadores() {
 }
 
 function ir(sec) {
-  if (S.os ? !SECCIONES.some(s => s[0] === sec) : !globalesVisibles().some(([id]) => id === sec)) sec = S.os ? "padron" : "financiadores";
+  if (S.modo === "atencion") { if (!asVisibles().some(([id]) => id === sec)) sec = "as_panel"; }
+  else if (S.os ? !SECCIONES.some(s => s[0] === sec) : !(sec in GLOBALES && (sec === "financiadores" || S.me.rol === "admin"))) sec = S.os ? "padron" : "financiadores";
   S.sec = sec;
   S.sel = new Set(); S.pagina = 0; S.filtros = {};
   clearInterval(S.pollBot);
   if (S.os) $("#osActual").textContent = S.me.obras[S.os].nombre;
-  $("#titulo").textContent = S.os ? SECCIONES.find(s => s[0] === sec)[1] : GLOBALES[sec];
+  $("#titulo").textContent = S.modo === "atencion" ? AS_SECCIONES.find(s => s[0] === sec)[1] : S.os ? SECCIONES.find(s => s[0] === sec)[1] : GLOBALES[sec];
   $("#subtitulo").textContent = "";
   $("#vista").innerHTML = `<div class="cargando" role="status"><span class="girando" aria-hidden="true"></span>Cargando</div>`;
   contadores();
@@ -1290,7 +1321,7 @@ VISTAS.auditoria = async () => {
     </div>
     ${tabla([{ k: "fecha", t: "Fecha" }, { k: "usuario", t: "Usuario" }, { k: "ip", t: "IP" }, { k: "accion", t: "Acción" }, { k: "os", t: "Obra social" },
       { k: "entidad_id", t: "Ref." }, { k: "detalle", t: "Detalle", f: f => `<div class="detalle">${det(f)}</div>` }], d.filas,
-      { vacio: "Sin registros para ese filtro.", acciones: f => (["lineas.procesar", "lineas.modificar_masivo", "linea.modificar", "padron.alta"].includes(f.accion) ? `<button class="btn mini peligro" data-deshproc="${f.id}" title="Deshacer esta acción">Deshacer</button>` : "") + (f.detalle ? `<button class="btn mini" data-ver="${f.id}">Ver</button>` : "") })}`;
+      { vacio: "Sin registros para ese filtro.", acciones: f => (["lineas.procesar", "lineas.modificar_masivo", "linea.modificar", "padron.alta", "padron.baja"].includes(f.accion) ? `<button class="btn mini peligro" data-deshproc="${f.id}" title="Deshacer esta acción">Deshacer</button>` : "") + (f.detalle ? `<button class="btn mini" data-ver="${f.id}">Ver</button>` : "") })}`;
   const recargar = () => VISTAS.auditoria().catch(fallo);
   [["aDesde", "desde"], ["aHasta", "hasta"], ["aUsu", "usuario"], ["aAcc", "accion"]].forEach(([id, k]) => $("#" + id).onchange = e => { F[k] = e.target.value; S.pagina = 0; recargar(); });
   $("#q").oninput = conDemora(e => { F.q = e.target.value; S.pagina = 0; VISTAS.auditoria().then(() => { const i = $("#q"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }).catch(fallo); });
@@ -1301,12 +1332,14 @@ VISTAS.auditoria = async () => {
     let n = ""; try { n = JSON.parse(f.detalle).lineas.length; } catch (e) { /* sin detalle */ }
     const cuantas = n ? miles(n) + " línea(s)" : "Las líneas";
     const pregunta = f.accion === "lineas.procesar" ? `¿Deshacer este procesamiento? ${cuantas} de ${f.os} vuelven a Pre-facturación. Las que ya estén en un template o se hayan eliminado no se tocan.`
-      : f.accion === "padron.alta" ? `¿Deshacer esta alta? Se quita ese profesional del padrón de ${f.os}. Las líneas no se modifican.`
+      : f.accion === "padron.alta" ? `Atención: esto ELIMINA a ese profesional del padrón de ${f.os}. No cambia ninguna línea. Para volver las líneas a como estaban, deshacé el registro «lineas.modificar_masivo» de esa modificación. ¿Eliminar al profesional del padrón?`
+        : f.accion === "padron.baja" ? `¿Deshacer esta baja? Ese profesional vuelve al padrón de ${f.os} con los mismos datos. Las líneas no se modifican.`
         : `¿Deshacer esta modificación? ${n ? cuantas : "La línea"} de ${f.os} vuelve(n) a los datos que tenía(n) antes. Los datos que se hayan vuelto a cambiar después no se tocan.`;
     if (!await confirmar(pregunta, "Deshacer", "peligro")) return;
     try {
       const r = await api(`/api/auditoria/${f.id}/deshacer`, { method: "POST" });
-      toast(r.tipo === "padron" ? (r.devueltas ? "Profesional quitado del padrón" : "Ese profesional ya no está en el padrón")
+      toast(r.tipo === "padron_baja" ? (r.devueltas ? "El profesional volvió al padrón" : "Ese profesional ya está en el padrón")
+        : r.tipo === "padron" ? (r.devueltas ? "Profesional quitado del padrón" : "Ese profesional ya no está en el padrón")
         : r.tipo === "modificacion" ? `${miles(r.devueltas)} línea(s) volvieron a sus datos anteriores` + (r.omitidas ? ` · ${miles(r.omitidas)} sin cambios para deshacer` : "")
           : `${miles(r.devueltas)} línea(s) devueltas a Pre-facturación` + (r.omitidas ? ` · ${miles(r.omitidas)} ya no estaban en Facturación` : ""));
       recargar();
@@ -1364,7 +1397,7 @@ VISTAS.usuarios = async () => {
   $("#subtitulo").textContent = "Cada persona debe tener su propio usuario: la auditoría registra quién hizo cada cosa.";
   const { filas } = await api("/api/usuarios");
   $("#vista").innerHTML = `<div class="barra"><button class="btn primario" id="uNuevo">+ Nuevo usuario</button></div>
-    ${tabla([{ k: "usuario", t: "Usuario" }, { k: "nombre", t: "Nombre" }, { k: "rol", t: "Rol", f: f => f.rol === "admin" ? "Administrador" : "Operador" },
+    ${tabla([{ k: "usuario", t: "Usuario" }, { k: "nombre", t: "Nombre" }, { k: "rol", t: "Rol", f: f => esc(ROLES[f.rol] || f.rol) }, { k: "mail", t: "Mail" },
       { k: "activo", t: "Estado", f: f => f.activo ? `<span class="et ok">Activo</span>` : `<span class="et mal">Inactivo</span>` },
       { k: "ultimo_ingreso", t: "Último ingreso" }, { k: "creado", t: "Creado" }], filas,
       { acciones: f => `<button class="btn mini ico-solo" data-ed="${f.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>` })}`;
@@ -1372,10 +1405,12 @@ VISTAS.usuarios = async () => {
     modal(`<h3>${f ? "Editar usuario " + esc(f.usuario) : "Nuevo usuario"}</h3><form id="fu"><div class="rejilla">
       ${f ? "" : `<label>Usuario<input name="usuario" required autocomplete="off"></label>`}
       <label>Nombre<input name="nombre" value="${esc(f ? f.nombre : "")}"></label>
-      <label>Rol<select name="rol"><option value="operador">Operador</option><option value="admin" ${f && f.rol === "admin" ? "selected" : ""}>Administrador</option></select></label>
+      <label>Rol<select name="rol">${Object.entries(ROLES).filter(([k]) => k !== "admin").concat([["admin", ROLES.admin]]).map(([k, n]) => `<option value="${k}" ${f && f.rol === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
+      <label>Mail (para las alertas de Atención al socio)<input name="mail" type="email" value="${esc(f ? f.mail || "" : "")}"></label>
       ${f ? `<label>Estado<select name="activo"><option value="1">Activo</option><option value="" ${f.activo ? "" : "selected"}>Inactivo</option></select></label>` : ""}
       <label>${f ? "Nueva contraseña (vacío = no cambiar)" : "Contraseña inicial"}<input name="clave" type="password" autocomplete="new-password" ${f ? "" : "required"}></label></div>
       <p class="suave">Mínimo 10 caracteres con letras y números. La persona deberá cambiarla en su primer ingreso.</p>
+      <p class="suave"><b>Operador de facturación:</b> trabaja la pre-facturación y solo consulta Atención al socio. <b>Operador de Atención al socio:</b> gestiona Atención al socio y no entra a la facturación. <b>Administrador:</b> ve y gestiona todo.</p>
       <div class="pie"><button type="button" class="btn" data-cerrar>Cancelar</button><button class="btn primario">Guardar</button></div></form>`);
     $("#fu").onsubmit = async e => {
       e.preventDefault();

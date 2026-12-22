@@ -217,3 +217,119 @@ th.movible.destino { box-shadow: inset 3px 0 0 #1e3a8a; }
 
 /* Qué dato de origen cambió en una línea validada manual */
 .cambio{color:#8a4b00;font-weight:600;font-size:12px}
+
+
+/* ── Entrada: secciones ── */
+.tarjetasOS button.proximamente{cursor:default;background:#f7f8fb;box-shadow:none;border-style:dashed}
+.tarjetasOS button.proximamente strong{color:var(--suave)}
+.tarjetasOS .prox{font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:none;color:var(--avi);background:var(--avibg);border-radius:999px;padding:3px 12px}
+.et.info{background:#e8eefb;color:var(--navy)}
+
+/* ── Formato sobrio de toda la aplicación: letra del sistema, más chica y liviana, colores apagados ── */
+body.sobrio{--bg:#f5f6f8;--tinta:#1f2733;--suave:#667085;--linea:#e2e5ea;--navy:#2f4a6d;--navy2:#263d5a;--ok:#2e6b4f;--okbg:#e7f0eb;--mal:#9b3a34;--malbg:#f6e8e6;--avi:#85571a;--avibg:#f5eddc;
+  --sombra:0 1px 2px rgba(31,39,51,.06);--sombra2:0 6px 18px rgba(31,39,51,.10);font:400 12.5px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif}
+body.sobrio input,body.sobrio select,body.sobrio textarea,body.sobrio .btn,body.sobrio nav button{font-family:inherit}
+body.sobrio input,body.sobrio select,body.sobrio textarea{font-weight:400;font-size:12.5px;border-radius:7px}
+body.sobrio textarea{resize:vertical;width:100%}
+body.sobrio .btn{font-weight:600;font-size:12px;border-radius:7px;padding:7px 13px;box-shadow:none}
+body.sobrio .btn.mini{padding:3px 9px;font-size:11px}
+body.sobrio nav button{font-weight:600;font-size:12.5px;border-radius:0;padding:8px 12px;border-bottom:2px solid transparent}
+body.sobrio nav button.activo{background:transparent;color:var(--navy);border-bottom-color:var(--navy)}
+body.sobrio h1,body.sobrio h2{font-size:19px;font-weight:650;letter-spacing:-.01em}
+body.sobrio h3{font-size:13px;font-weight:650}
+body.sobrio .marca{font-weight:700;font-size:15px}
+body.sobrio .tarjeta,body.sobrio .tabla,body.sobrio .caja{border-radius:10px}
+body.sobrio .filtros{border-radius:10px 10px 0 0}
+body.sobrio .filtros + .tabla{border-radius:0 0 10px 10px}
+body.sobrio th{font-weight:650;font-size:10px;color:var(--suave)}
+body.sobrio .et{font-weight:650;border-radius:6px;font-size:10.5px;letter-spacing:0}
+body.sobrio .et.info,body.sobrio .aviso.info{background:#e8edf3;color:var(--navy)}
+body.sobrio .toast{border-radius:8px;font-weight:500}
+body.sobrio label,body.sobrio .rotulo{font-weight:600;color:var(--suave)}
+body.sobrio .osSub{font-weight:650}
+th.ordenable{cursor:pointer;user-select:none}
+.asTiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:14px}
+.asTile{background:var(--panel);border:1px solid var(--linea);border-radius:10px;padding:14px 16px;display:grid;gap:2px;min-width:0}
+.asTile span{font-size:10.5px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--suave)}
+.asTile b{font-size:22px;font-weight:650;color:var(--tinta);font-variant-numeric:tabular-nums;overflow-wrap:anywhere;line-height:1.2}
+.asTile.texto b{font-size:15px;padding:4px 0}
+.asTile small{color:var(--suave);font-size:11.5px}
+.asTile.mal b,.asTile.mal small{color:var(--mal)}
+.asDos{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,430px),1fr));gap:14px;margin-bottom:14px}
+.asDos .tarjeta{min-width:0;overflow:auto}
+.asMini{font-size:12px}
+.asMini th{position:static;padding:6px 8px;border-bottom:1px solid var(--linea)}
+.asMini td{padding:7px 8px;white-space:normal;max-width:none;vertical-align:top}
+.asMini td small{display:block;color:var(--suave);font-size:11px}
+.asMini tr[data-ticket]{cursor:pointer}
+.asMini tr[data-ticket]:hover td,.asMini tr[data-ticket]:focus-visible td{background:#f1f3f6}
+.asSat{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px;align-items:center}
+.asNota{display:flex;align-items:center;gap:12px}.asNota b{font-size:32px;font-weight:650;font-variant-numeric:tabular-nums}
+.asEstr i{font-style:normal;color:#cfd4dc;font-size:14px}.asEstr i.si{color:#b8862b}.asEstr.grande i{font-size:22px}
+.asDist{display:grid;gap:5px}.asDist div{display:grid;grid-template-columns:auto 1fr 3ch;gap:10px;align-items:center}
+.asDist span:last-child{text-align:right;color:var(--suave);font-variant-numeric:tabular-nums}
+.asDist progress{width:100%;height:7px;appearance:none;border:0;border-radius:4px;background:#eceef2;overflow:hidden}
+.asDist progress::-webkit-progress-bar{background:#eceef2}.asDist progress::-webkit-progress-value{background:var(--navy)}.asDist progress::-moz-progress-bar{background:var(--navy)}
+.asInfo{display:inline-grid;place-items:center;width:17px;height:17px;border-radius:50%;border:1px solid var(--linea);color:var(--suave);font-size:10.5px;font-weight:700;font-style:italic;cursor:help;margin:0 8px 6px -4px}
+.asCab{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px}.asCab h3{margin:0;font-size:16px}
+.asTexto{margin:10px 0 0;overflow-wrap:anywhere}
+.asAcc{margin:14px 0 4px}
+.caja h3{margin-top:18px}.caja .asCab h3,.caja>h3:first-child{margin-top:0}
+.asLista,.asTraza{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.asLista li{display:grid;grid-template-columns:1fr auto;gap:2px 10px;border:1px solid var(--linea);border-radius:8px;padding:8px 10px}
+.asLista li span,.asTraza li span{font-size:11px;color:var(--suave)}.asLista li p,.asTraza li p{margin:0;grid-column:1;overflow-wrap:anywhere}
+.asLista li .btn{grid-column:2;grid-row:1 / span 2;align-self:center}
+.asTraza{border-left:2px solid var(--linea);padding-left:14px;margin-left:5px;gap:10px}
+.asTraza li{position:relative;display:grid}
+.asTraza li::before{content:"";position:absolute;left:-20px;top:5px;width:8px;height:8px;border-radius:50%;background:var(--navy);box-shadow:0 0 0 3px #fff}
+.asPest{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--linea);margin-bottom:14px}
+.asPest button{font:inherit;font-weight:600;background:none;border:0;border-bottom:2px solid transparent;padding:8px 12px;color:var(--suave);cursor:pointer}
+.asPest button.activo{color:var(--navy);border-bottom-color:var(--navy)}
+.asEnLinea{display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:12px}.asEnLinea label{flex:1;min-width:220px}
+.asSep{margin-top:22px}
+.rejilla label.ancha{grid-column:1 / -1}
+h3.sinMargen{margin:0}
+
+/* Encuesta de satisfacción (página pública) */
+.encuesta{min-height:100vh;display:grid;place-items:center;padding:16px;background:#f5f6f8;font:400 14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;color:#1f2733}
+.encuesta .tarjeta{width:100%;max-width:440px;display:grid;gap:14px;padding:26px;border-radius:10px}
+.encuesta h1{font-size:18px;font-weight:650;color:#2f4a6d;margin:0}
+.encuesta fieldset{border:0;padding:0;margin:0;display:flex;gap:8px;flex-wrap:wrap}
+.encuesta legend{padding:0;margin-bottom:8px;font-weight:600}
+.encuesta .nota{position:relative}
+.encuesta .nota input{position:absolute;opacity:0;inset:0;width:100%;height:100%;cursor:pointer;margin:0}
+.encuesta .nota span{display:grid;place-items:center;width:52px;height:52px;border:1.5px solid #d5dae2;border-radius:8px;font-size:18px;font-weight:650;font-variant-numeric:tabular-nums}
+.encuesta .nota input:checked + span{background:#2f4a6d;border-color:#2f4a6d;color:#fff}
+.encuesta .nota input:focus-visible + span{outline:2px solid #7f9be0;outline-offset:2px}
+.encuesta .escala{display:flex;justify-content:space-between;font-size:12px;color:#667085;max-width:292px}
+.encuesta textarea{width:100%;font:inherit;font-size:14px;resize:vertical}
+.encuesta .btn{font:600 14px system-ui,sans-serif;border-radius:8px;padding:10px 16px;background:#2f4a6d;border-color:#2f4a6d;color:#fff;box-shadow:none}
+
+/* Sobrio en las pantallas de facturación, ingreso y entrada */
+body.sobrio .login{background:#eef0f3}
+body.sobrio .login .tarjeta{box-shadow:var(--sombra2);border-radius:10px}
+body.sobrio .banda{background:var(--navy);border-radius:10px;box-shadow:none}
+body.sobrio .kpi span{color:#c9d3e0;font-weight:600}
+body.sobrio .kpi b{font-weight:650}
+body.sobrio .banda .btn{border-radius:7px}
+body.sobrio .tarjetasOS button{border-radius:10px;padding:18px 20px}
+body.sobrio .tarjetasOS strong{font-size:17px;font-weight:650}
+body.sobrio .tarjetasOS .datos{font-weight:600;color:var(--suave)}
+body.sobrio .tarjetasOS .datos b{font-size:15px;font-weight:650}
+body.sobrio .tarjetasOS .prox{border-radius:6px;font-weight:600}
+body.sobrio .opcion{border-radius:10px}
+body.sobrio .opcion span{font-weight:650;font-size:17px}
+body.sobrio .chips span{border-radius:6px;background:#eef1f5;font-weight:500}
+body.sobrio .progreso div{background:var(--navy)}
+body.sobrio pre.log{background:#1f2733;color:#d5dbe5;border-radius:8px}
+body.sobrio nav button b{background:#e8edf3;font-weight:650}
+body.sobrio nav button.activo b{background:#e8edf3;color:var(--navy)}
+body.sobrio tr.sel td,body.sobrio tr.sel td.acc{background:#eef2f7}
+body.sobrio input:focus,body.sobrio select:focus,body.sobrio textarea:focus{outline-color:#c3cfdd}
+body.sobrio input::file-selector-button{font:600 11.5px system-ui,sans-serif;border-radius:6px;background:#eef1f5}
+body.sobrio .aviso{border-radius:8px}
+body.sobrio .rotulo,body.sobrio label{letter-spacing:.05em;font-size:10px}
+body.sobrio .enLinea{font-size:12.5px;letter-spacing:0;font-weight:400;color:var(--tinta)}
+body.sobrio th.movible.destino{box-shadow:inset 3px 0 0 var(--navy)}
+body.sobrio .cambio{font-weight:500}
+body.sobrio td .btn.mini,body.sobrio .btn.ico-solo{border-radius:6px}

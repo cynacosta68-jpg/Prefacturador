@@ -29,6 +29,47 @@ seguridad y Usuarios.
 | **Templates** | `Template_facturacion_<período>_<NN>` (ej. `Template_facturacion_112026_01`). Descargar o **Deshacer** (las líneas vuelven a Facturación). |
 | **Presentaciones** | GALENO: convierte `PrestacionesExport` a la `PlanillaPrestaciones_Galeno` y descarga `Anexo de prestaciones_MMAAAA`. SANCOR: agrega la columna `MP` después de `Matricula`. AVALIAN: enlace al portal. Al descargar se abre el portal de la obra social. |
 
+## Pantalla de entrada y roles
+
+Al ingresar se elige la sección:
+
+- **Pre-facturación**: muestra las obras sociales (AVALIAN, SANCOR, GALENO, SWISS MEDICAL) y el **Portal de presentación**
+  (el antes llamado Portal de Financiadores).
+- **Atención al socio**: consultas, reclamos, avisos y devoluciones.
+- **Seguimiento de tareas**: próximamente.
+
+| Rol | Pre-facturación y Portal | Atención al socio | Administración |
+|---|---|---|---|
+| Administrador (`admin`) | todo | todo, más la auditoría de la sección | todo |
+| Operador de facturación (`operador`) | todo | **solo consulta** | no |
+| Operador de Atención al socio (`atencion`) | **no entra** | todo | no |
+
+Los permisos se validan en el servidor (`usuario_actual` y `gestor_atencion` en `app/main.py`): la interfaz solo oculta los botones.
+Al cambiarle el rol a un usuario se le cierra la sesión, para que el permiso nuevo rija desde el próximo ingreso.
+
+## Atención al socio
+
+Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en `app/main.py`, pantalla en `app/static/atencion.js`.
+
+- **Tickets**: consultas `C000001…` y reclamos `R000001…` (series separadas). El número, las fechas y el estatus los pone el servidor.
+  Estatus: Ingresado → Abierto → Derivado → En tratamiento → Cerrado.
+- **Repetidas**: si el mismo profesional vuelve a contactar por la misma categoría y tipo mientras el ticket sigue abierto, no se crea
+  otro: se suma un contacto («veces») y queda en la trazabilidad.
+- **Plazos en días hábiles** (sin sábados, domingos ni feriados cargados en Configuración): alerta por mail al día, vencido a los dos.
+  La alerta va a quien cargó el ticket (mail del usuario), a la jefatura (Configuración) y al área o persona derivada.
+- **Acciones**: no se eliminan. Se puede corregir el texto; la fecha original no cambia y el texto anterior queda en la trazabilidad.
+- **Cierre**: exige respuesta, un archivo de evidencia (PDF, PNG o JPG, hasta 5 MB; se verifica el contenido, no solo la extensión)
+  y la confirmación de que el interesado la recibió. La evidencia se guarda en `/data/atencion/evidencias` con nombre al azar y
+  solo se descarga con sesión iniciada.
+- **Encuesta**: al cerrar se envía un mail al profesional con un enlace de un solo uso (vale 30 días) para puntuar del 1 al 5.
+  En la base solo se guarda la huella del enlace. La página `/encuesta/<enlace>` es pública y muestra únicamente el número de ticket.
+- **Otras gestiones**: avisos (facturas de ARCA, vencimiento de matrícula, fechas de pago) y devoluciones de facturación con su historial.
+- **Bases**: los profesionales se importan desde un Excel en Configuración (no se suben al repositorio); las obras sociales y sus
+  referentes salen del Portal de presentación; áreas, personas y categorías se editan en Configuración.
+- **Mails**: salen de la cuenta definida con las variables `SMTP_*` (ver `.env.example`). Sin configurar, la sección funciona y cada
+  mail queda anotado en «Registro de mails» como no enviado.
+- Todo queda en la auditoría general con acciones `atencion.*`.
+
 ## Grillas de valores
 
 Cada obra social entrega un Excel con una solapa por especialidad y cada solapa está armada distinto. Al subirlo,
@@ -218,7 +259,7 @@ como VALIDADA MANUAL. Hay un filtro «Estado» y los totales de cada clasificaci
 En **Facturación** las líneas procesadas se ven en dos solapas, **Validadas** y **Validadas manuales**, con las mismas
 opciones. El **template se genera uno por solapa**: no se pueden mezclar; en Templates se ve a cuál corresponde cada uno.
 
-## Portal de Financiadores
+## Portal de presentación (antes Portal de Financiadores)
 
 Módulo general (se entra desde la pantalla de inicio, para administradores y operadores) con el listado de las
 obras sociales y sus datos de presentación: referentes, plazo máximo, mails, teléfono, portal, usuario y modalidad

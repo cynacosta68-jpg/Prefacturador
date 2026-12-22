@@ -593,3 +593,60 @@ La aplicación maneja datos personales y de salud de afiliados y profesionales.
 | «Las líneas de este template ya fueron archivadas» | Pasó el día 25 | No se puede deshacer; consultá al administrador |
 
 Si el problema no figura acá, anotá el mensaje exacto, la obra social y lo que estabas haciendo, y avisá al administrador. Con la hora aproximada puede ubicar la acción en la auditoría.
+
+## 14. Pantalla de entrada: las tres secciones
+
+Al ingresar vas a ver tres tarjetas:
+
+- **Pre-facturación**: al hacer clic aparecen las obras sociales (AVALIAN, SANCOR, GALENO, SWISS MEDICAL) y el
+  **Portal de presentación**, que es el Portal de Financiadores de siempre con otro nombre. «Volver» te trae de nuevo acá.
+- **Atención al socio**: consultas, reclamos, avisos y devoluciones (punto 15).
+- **Seguimiento de tareas**: todavía no está disponible («Próximamente…»).
+
+Qué puede hacer cada usuario:
+
+- **Operador de facturación**: trabaja toda la Pre-facturación. En Atención al socio puede ver todo, pero no cargar ni modificar.
+- **Operador de Atención al socio**: gestiona toda la sección Atención al socio. No entra a la Pre-facturación.
+- **Administrador**: ve y gestiona todo, y además tiene la auditoría.
+
+## 15. Atención al socio
+
+### Antes de empezar (una sola vez)
+
+En **Configuración**: importá el Excel de la base de profesionales y el de personas por área, cargá el mail de la jefatura y el mail
+de cada persona (para las alertas), y revisá los feriados. Las obras sociales se toman del Portal de presentación.
+
+### Cargar una consulta o un reclamo
+
+1. En **Consultas y reclamos** elegí «+ Nueva consulta» o «+ Nuevo reclamo» (la «i» de al lado explica la diferencia).
+2. Escribí la cuenta o el apellido del profesional y elegilo de la lista. La especialidad se completa sola.
+3. Elegí la obra social (o «No aplica»), el origen y la categoría. El referente y el área se completan solos.
+4. La descripción es obligatoria solo si el origen es «Derivación de área o jefe».
+
+El sistema pone el número, la fecha y el estatus **Abierto**. Si ese profesional ya tenía abierto un ticket por el mismo tema, no se
+crea otro: se suma un contacto al que ya existe y te avisa.
+
+### Trabajar un ticket
+
+Abrilo con doble clic (o con «Ver»). Desde ahí podés:
+
+- **Modificar datos**: profesional, obra social, origen, categoría y descripción. No cambian el número ni las fechas.
+- **Derivar**: a cualquier área y, si querés, a una persona. «No precisa derivación» deja el estatus como está.
+- **Registrar acción**: cada gestión que hagas. Las acciones no se borran; el lápiz permite corregir el texto y queda anotado.
+- **Finalizar ticket**: escribí la respuesta, adjuntá la evidencia (PDF, PNG o JPG de hasta 5 MB) y marcá que el interesado
+  confirmó la recepción. Al cerrar, el profesional recibe un mail con la respuesta y una encuesta del 1 al 5.
+
+Un ticket cerrado ya no se puede modificar.
+
+### Plazos
+
+Se cuentan en días hábiles. Al día sin cerrarse el ticket figura «Por vencer» y sale un mail de alerta; a los dos días figura
+«Vencido». El **Panel** muestra los últimos abiertos, los más vencidos, las áreas con más mora y la satisfacción.
+
+### Otras gestiones
+
+- **Avisos**: pedido de facturas de ARCA, vencimiento de matrícula provincial y fechas de pago informadas por una obra social.
+  Se finalizan cuando la gestión terminó (en las fechas de pago, cuando ya se comunicó a Tesorería).
+- **Devoluciones**: se cargan con profesional, obra social, período y motivo; se le agregan gestiones y se cierran al cargar la
+  fecha de retiro. Las cerradas quedan en «Historial de devoluciones».
+
