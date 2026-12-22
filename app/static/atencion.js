@@ -42,47 +42,98 @@ const AS_PIE = (texto, volver) => `<p id="asErr" class="error" role="alert"></p>
 
 /* ───────────── Panel ───────────── */
 
+const asOracion = t => { t = String(t || "").toLowerCase(); return t.charAt(0).toUpperCase() + t.slice(1); };
+const asIso = d => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+function asRango(per) {
+  const hoy = new Date();
+  if (per.modo === "fechas" && per.desde && per.hasta) return { desde: per.desde, hasta: per.hasta };
+  if (per.modo === "tres") return { desde: asIso(new Date(hoy.getFullYear(), hoy.getMonth() - 2, 1)), hasta: asIso(hoy) };
+  return { desde: asIso(new Date(hoy.getFullYear(), hoy.getMonth(), 1)), hasta: asIso(hoy) };
+}
+
+// Evolución de los ingresos en el período: una línea, de consultas o de reclamos. Sin estilos en línea (CSP): todo va como atributos del SVG.
+function asEvolucion(p, serie) {
+  const pts = p.evolucion.puntos, vals = pts.map(x => x[serie]), total = vals.reduce((a, b) => a + b, 0);
+  const tope = Math.max(1, ...vals), W = 680, H = 260, L = 22, Rm = 22, T = 34, Bm = 34;
+  const x = i => pts.length > 1 ? L + i * (W - L - Rm) / (pts.length - 1) : (L + W - Rm) / 2, y = v => T + (1 - v / tope) * (H - T - Bm);
+  const cada = pts.length > 16 ? 5 : 1, paso = p.evolucion.paso === "dia" ? "día por día" : "mes por mes";
+  // Curva suave que no baja del cero ni pasa por encima de los valores: cada tramo sale y llega en horizontal.
+  const curva = vals.map((v, i) => i ? `C${((x(i - 1) + x(i)) / 2).toFixed(1)},${y(vals[i - 1]).toFixed(1)} ${((x(i - 1) + x(i)) / 2).toFixed(1)},${y(v).toFixed(1)} ${x(i).toFixed(1)},${y(v).toFixed(1)}` : `M${x(0).toFixed(1)},${y(v).toFixed(1)}`).join(" ");
+  const pico = vals.indexOf(Math.max(...vals)), rotula = i => pts.length <= 12 || (i === pico && vals[i] > 0) || i === pts.length - 1;
+  const nombre = serie === "consultas" ? "Consultas" : "Reclamos";
+  modal(`<div class="asCab"><h3>Evolución de los ingresos</h3></div>
+    <p class="suave">Del ${asFecha(p.desde)} al ${asFecha(p.hasta)}, ${paso}. ${nombre} ingresad${serie === "consultas" ? "as" : "os"} en el período: <b>${miles(total)}</b>.</p>
+    <div class="asPer" role="group" aria-label="Serie">${[["consultas", "Consultas"], ["reclamos", "Reclamos"]].map(([k, t]) => `<button data-serie="${k}" class="${serie === k ? "on" : ""}" aria-pressed="${serie === k}">${t}</button>`).join("")}</div>
+    <svg class="asLinea ${serie}" viewBox="0 0 ${W} ${H}" role="img" aria-label="${nombre} ${paso}: ${pts.map((q, i) => q.rotulo + " " + vals[i]).join(", ")}">
+      <line class="base" x1="${L - 8}" x2="${W - Rm + 8}" y1="${y(0)}" y2="${y(0)}"/>
+      ${pts.map((q, i) => i % cada === 0 || i === pts.length - 1 ? `<text class="eje" x="${x(i).toFixed(1)}" y="${H - 10}" text-anchor="middle">${esc(q.rotulo)}</text>` : "").join("")}
+      ${pts.length > 1 ? `<path class="relleno" d="${curva} L${x(pts.length - 1).toFixed(1)},${y(0)} L${x(0).toFixed(1)},${y(0)} Z"/><path class="traza" d="${curva}"/>` : ""}
+      ${vals.map((v, i) => rotula(i) ? `<circle class="punto" cx="${x(i).toFixed(1)}" cy="${y(v).toFixed(1)}" r="4"/><text class="valor" x="${x(i).toFixed(1)}" y="${(y(v) - 11).toFixed(1)}" text-anchor="middle">${miles(v)}</text>` : "").join("")}
+      <g id="evoMarca" class="oculto"><line class="cursor" y1="${T - 12}" y2="${H - Bm}" x1="0" x2="0"/><circle class="foco" r="6" cx="0" cy="0"/><rect class="globo" width="132" height="40" rx="6" x="0" y="0"/><text class="g1" x="0" y="0"></text><text class="g2" x="0" y="0"></text></g>
+      <rect id="evoZona" class="zona" x="${L - 10}" y="0" width="${W - L - Rm + 20}" height="${H - Bm}"/>
+    </svg>
+    <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
+  $$("[data-serie]").forEach(b => b.onclick = () => asEvolucion(p, b.dataset.serie));
+  const svg = $(".asLinea"), m = $("#evoMarca"), pone = (el, at) => Object.entries(at).forEach(([k, v]) => el.setAttribute(k, v));
+  $("#evoZona").onmousemove = e => {
+    const c = svg.getBoundingClientRect(), px = (e.clientX - c.left) / c.width * W;
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round(pts.length > 1 ? (px - L) / ((W - L - Rm) / (pts.length - 1)) : 0)));
+    const cx = x(i), cy = y(vals[i]), gx = Math.min(W - Rm - 132, Math.max(L, cx + 10)), gy = cy - 56 < 2 ? cy + 14 : cy - 56;
+    m.classList.remove("oculto");
+    pone(m.querySelector(".cursor"), { x1: cx, x2: cx }); pone(m.querySelector(".foco"), { cx, cy }); pone(m.querySelector(".globo"), { x: gx, y: gy });
+    pone(m.querySelector(".g1"), { x: gx + 10, y: gy + 16 }); pone(m.querySelector(".g2"), { x: gx + 10, y: gy + 32 });
+    m.querySelector(".g1").textContent = p.evolucion.paso === "dia" ? `Día ${pts[i].rotulo}` : pts[i].rotulo; m.querySelector(".g2").textContent = `${miles(vals[i])} ${nombre.toLowerCase()}`;
+  };
+  $("#evoZona").onmouseleave = () => m.classList.add("oculto");
+}
+
 VISTAS.as_panel = async () => {
   $("#subtitulo").textContent = "Indicadores de consultas y reclamos. Los plazos corren en días hábiles: alerta al día, vencimiento a los dos días.";
-  const p = await api("/api/atencion/panel");
+  const per = AS.per = AS.per || { modo: "mes", desde: "", hasta: "" }, rango = asRango(per);
+  const p = await api("/api/atencion/panel?" + qs(rango));
   const tile = (rot, val, pie, clase = "") => `<div class="asTile ${clase}"><span>${esc(rot)}</span><b>${val}</b><small>${esc(pie)}</small></div>`;
   const caja = (tit, cuerpo) => `<div class="tarjeta"><h3>${esc(tit)}</h3>${cuerpo}</div>`;
   const mini = (cab, filas, vacio) => filas.length ? `<table class="asMini"><thead><tr>${cab.map(c => `<th>${esc(c)}</th>`).join("")}</tr></thead><tbody>${filas.join("")}</tbody></table>` : `<p class="suave">${esc(vacio)}</p>`;
   const filaT = t => `<tr data-ticket="${t.id}" tabindex="0"><td><b>${esc(t.numero)}</b></td><td>${esc(t.profesional)}<small>${esc(t.categoria)}</small></td><td>${asEstado(t)}</td><td class="num">${asDur(t.tardanza_seg)}</td></tr>`;
   const s = p.satisfaccion, maxN = Math.max(1, ...Object.values(s.por_nota));
   // Barras apiladas: consultas + reclamos por grupo. Sin estilos en línea (CSP): las medidas van como atributos del SVG.
-  const barras = (tit, filas) => {
+  const barras = (tit, filas, oracion) => {
     const tope = Math.max(1, ...filas.map(f => f.consultas + f.reclamos)), pc = n => (n / tope * 100).toFixed(2);
-    return `<div class="tarjeta asGraf"><h3>${esc(tit)}</h3>${!filas.length ? `<p class="suave">Todavía no hay tickets.</p>` : `
+    const nom = f => oracion && !f.otras ? asOracion(f.nombre) : f.nombre;
+    return `<div class="tarjeta asGraf"><h3>${esc(tit)}</h3>${!filas.length ? `<p class="suave">No ingresaron tickets en el período.</p>` : `
       <div class="asLey"><span><i class="sC"></i>Consultas</span><span><i class="sR"></i>Reclamos</span></div>
       <div class="asBarras" role="table" aria-label="${esc(tit)}">
-        <div class="cab" role="row"><span role="columnheader"></span><span></span><span role="columnheader">Cons.</span><span role="columnheader">Recl.</span><span role="columnheader">Total</span></div>
-        ${filas.map(f => `<div role="row" class="${f.otras ? "otras" : ""}" title="${esc(f.nombre)}: ${miles(f.consultas)} consultas y ${miles(f.reclamos)} reclamos">
-          <span role="rowheader">${esc(f.nombre)}</span>
-          <svg height="14" aria-hidden="true">${f.consultas ? `<rect class="sC" x="0" y="0" height="14" rx="3" width="${pc(f.consultas)}%"/>` : ""}${f.reclamos ? `<rect class="sR" x="${pc(f.consultas)}%" y="0" height="14" rx="3" width="${pc(f.reclamos)}%"/>` : ""}${f.consultas && f.reclamos ? `<rect class="corte" x="${pc(f.consultas)}%" y="0" height="14" width="2"/>` : ""}</svg>
-          <span class="num" role="cell">${miles(f.consultas)}</span><span class="num" role="cell">${miles(f.reclamos)}</span><b class="num" role="cell">${miles(f.consultas + f.reclamos)}</b></div>`).join("")}
+        ${filas.map(f => `<div role="row" class="${f.otras ? "otras" : ""}" title="${esc(nom(f))}: ${miles(f.consultas)} consultas y ${miles(f.reclamos)} reclamos">
+          <span role="rowheader">${esc(nom(f))}</span>
+          <svg height="6" aria-hidden="true">${f.consultas ? `<rect class="sC" x="0" y="0" height="6" rx="3" width="${pc(f.consultas)}%"/>` : ""}${f.reclamos ? `<rect class="sR" x="${pc(f.consultas)}%" y="0" height="6" rx="3" width="${pc(f.reclamos)}%"/>` : ""}${f.consultas && f.reclamos ? `<rect class="corte" x="${pc(f.consultas)}%" y="0" height="6" width="2"/>` : ""}</svg>
+          <b class="num" role="cell">${miles(f.consultas + f.reclamos)}</b></div>`).join("")}
       </div>`}</div>`;
   };
   const tipoNov = n => n.tipo === "Reclamo" ? "su reclamo" : "su consulta";
   $("#vista").innerHTML = `${asSoloLectura()}
+    <div class="asPer" role="group" aria-label="Período">
+      ${[["mes", "Este mes"], ["tres", "Últimos 3 meses"], ["fechas", "Elegir fechas"]].map(([k, t]) => `<button data-per="${k}" class="${per.modo === k ? "on" : ""}" aria-pressed="${per.modo === k}">${t}</button>`).join("")}
+      ${per.modo === "fechas" ? `<form id="fPer"><input type="date" name="desde" value="${esc(rango.desde)}" aria-label="Desde" required><span>al</span><input type="date" name="hasta" value="${esc(rango.hasta)}" aria-label="Hasta" required><button class="btn">Aplicar</button></form>` : ""}
+      <span class="suave">Ingresos, gráficos y satisfacción del ${asFecha(p.desde)} al ${asFecha(p.hasta)}</span></div>
     ${p.novedades.length ? `<div class="tarjeta bloque asNov"><h3>Novedades <span class="et avi">${p.novedades.length}</span></h3>
       <ul>${p.novedades.map(n => `<li><button data-ticket="${n.ticket_id}"><b>Novedades sobre ${tipoNov(n)} N° ${esc(n.numero)}</b>
         <span>${esc(n.persona)} respondió el ${asFecha(n.fecha)} · ${esc(n.profesional)}</span><em>${esc(n.texto)}</em></button></li>`).join("")}</ul></div>` : ""}
     <div class="asHero">
-      <div class="tarjeta"><h3>Tickets abiertos</h3><div class="asGr">${miles(p.abiertos)}</div>
+      <div class="tarjeta"><h3>Tickets abiertos <small>hoy</small></h3><div class="asGr">${miles(p.abiertos)}</div>
         <div class="asSub"><span class="${p.vencidos ? "mal" : ""}"><b>${miles(p.vencidos)}</b>vencidos</span><span class="${p.por_vencer ? "avi" : ""}"><b>${miles(p.por_vencer)}</b>por vencer</span>
           <span><b>${miles(p.novedades.length)}</b>con novedades</span><span><b>${p.abiertos ? asDur(p.mora_seg) : "—"}</b>mora promedio</span></div></div>
-      <div class="tarjeta"><h3>Ingresos</h3>
-        <div class="asSub"><span><b>${miles(p.consultas)}</b>consultas<small>${miles(p.contactos_consultas)} contactos</small></span><span><b>${miles(p.reclamos)}</b>reclamos<small>${miles(p.contactos_reclamos)} contactos</small></span></div>
+      <div class="tarjeta asClic" id="asIng" role="button" tabindex="0" title="Ver la evolución de los ingresos"><h3>Ingresos <small>del período</small></h3>
+        <div class="asSub"><span><b>${miles(p.consultas)}</b>consultas</span><span><b>${miles(p.reclamos)}</b>reclamos</span><span><b>${miles(p.devoluciones)}</b>devoluciones</span></div>
         <p class="suave">Tiempo medio de respuesta: <b>${p.cerrados ? asDur(p.respuesta_seg) : "—"}</b> · ${miles(p.cerrados)} cerrados</p>
-        <p class="suave">Área más consultada: <b>${p.area_top ? esc(p.area_top.area) : "—"}</b>${p.area_top ? ` · ${miles(p.area_top.tickets)} tickets` : ""}</p></div>
+        <p class="suave">Área más consultada: <b>${p.area_top ? esc(p.area_top.area) : "—"}</b>${p.area_top ? ` · ${miles(p.area_top.tickets)} tickets` : ""}</p>
+        <p class="asVerEvo">Ver evolución ›</p></div>
       <div class="tarjeta"><h3>Satisfacción de los profesionales</h3>
         <div class="asAnillo"><svg width="86" height="86" viewBox="0 0 90 90" role="img" aria-label="${s.promedio ? s.promedio.toFixed(1).replace(".", ",") + " de 5" : "Sin encuestas"}"><circle class="f" cx="45" cy="45" r="34"/>${s.promedio ? `<circle class="v" cx="45" cy="45" r="34" stroke-dasharray="${(s.promedio / 5 * 213.63).toFixed(1)} 213.63" transform="rotate(-90 45 45)"/>` : ""}<text x="45" y="53" text-anchor="middle">${s.promedio ? s.promedio.toFixed(1).replace(".", ",") : "—"}</text></svg>
           <div>${asEstrellas(s.promedio, true)}<p class="suave">${s.respuestas ? `${miles(s.respuestas)} encuestas respondidas` : "Todavía no hay encuestas respondidas"}</p></div></div>
         <div class="asDist">${[5, 4, 3, 2, 1].map(n => `<div>${asEstrellas(n)}<progress max="${maxN}" value="${s.por_nota[n] || 0}"></progress><span>${miles(s.por_nota[n] || 0)}</span></div>`).join("")}</div></div>
     </div>
     <div class="asDos">
-      ${barras("Consultas y reclamos por especialidad", p.por_especialidad)}
+      ${barras("Consultas y reclamos por especialidad", p.por_especialidad, true)}
       ${barras("Consultas y reclamos por obra social", p.por_os)}
     </div>
     <div class="asDos">
@@ -91,6 +142,14 @@ VISTAS.as_panel = async () => {
       ${caja("Top 5 pendientes por temática y tipo", mini(["Temática", "Tipo", "Tickets"], p.pendientes.map(x => `<tr><td>${esc(x.tema)}</td><td>${esc(x.tipo)}</td><td class="num">${miles(x.tickets)}</td></tr>`), "No hay pendientes."))}
       ${caja("Top 5 áreas con mayor mora", mini(["Área", "Abiertos", "Mora promedio"], p.mora_areas.map(x => `<tr><td>${esc(x.area)}</td><td class="num">${miles(x.abiertos)}</td><td class="num">${asDur(x.seg)}</td></tr>`), "No hay tickets abiertos."))}
     </div>`;
+  $$("[data-per]").forEach(b => b.onclick = () => { AS.per = { ...per, modo: b.dataset.per, ...(b.dataset.per === "fechas" ? rango : {}) }; asRecargar(); });
+  if ($("#fPer")) $("#fPer").onsubmit = e => {
+    e.preventDefault(); const f = e.target;
+    if (!f.desde.value || !f.hasta.value || f.desde.value > f.hasta.value) return toast("Elegí una fecha inicial que no sea posterior a la final.", true);
+    AS.per = { modo: "fechas", desde: f.desde.value, hasta: f.hasta.value }; asRecargar();
+  };
+  $("#asIng").onclick = () => asEvolucion(p, "consultas");
+  $("#asIng").onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); asEvolucion(p, "consultas"); } };
   $$("[data-ticket]").forEach(tr => { tr.onclick = () => asDetalle(+tr.dataset.ticket); if (tr.tagName === "TR") tr.onkeydown = e => { if (e.key === "Enter") asDetalle(+tr.dataset.ticket); }; });
 };
 

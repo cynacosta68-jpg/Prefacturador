@@ -397,3 +397,36 @@ body.sobrio td .btn.mini,body.sobrio .btn.ico-solo{border-radius:6px}
 .asRet{list-style:none;margin:8px 0 12px;padding:8px 12px;border:1px solid var(--linea);border-radius:8px;max-height:180px;overflow:auto;font-size:13px;display:grid;gap:4px}
 td small{display:block;color:var(--suave)}
 .version{position:fixed;right:10px;bottom:6px;font-size:11px;color:var(--suave);pointer-events:none;z-index:1}
+
+/* Panel: período, barras minimalistas e ingresos con evolución */
+.asPer{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 14px}
+.asPer button[data-per],.asPer button[data-serie]{border:1px solid var(--linea);background:#fff;border-radius:20px;padding:6px 14px;font:inherit;font-size:13px;color:var(--tinta);cursor:pointer}
+.asPer button.on{background:var(--navy);color:#fff;border-color:var(--navy)}
+.asPer form{display:inline-flex;gap:6px;align-items:center;margin:0}.asPer form input{width:auto;padding:5px 8px;margin:0}
+.asPer>span.suave{margin-left:auto;font-size:12.5px}
+.asHero h3 small{font-weight:400;font-size:12px;color:var(--suave);margin-left:4px}
+.asGraf{--serie-c:#8a93a3;--serie-r:#a33a3a}
+.asBarras>div{grid-template-columns:minmax(120px,42%) 1fr 34px;padding:6px 0;gap:12px}
+.asBarras>div:not(.cab):hover{background:none}
+.asBarras>div:hover [role=rowheader]{color:var(--navy)}
+.asBarras b.num{font-weight:600}
+.asLey{font-size:12px;margin-bottom:6px}.asLey i{width:8px;height:8px;border-radius:50%}
+.asClic{cursor:pointer;transition:border-color .15s,box-shadow .15s}
+.asClic:hover,.asClic:focus-visible{border-color:var(--navy);box-shadow:0 2px 10px rgba(31,42,68,.10);outline:none}
+.asVerEvo{margin:10px 0 0;font-size:12.5px;font-weight:600;color:var(--navy)}
+.asLinea{width:100%;height:auto;display:block;margin-top:6px}
+.asLinea .guia{stroke:#e6e9ef;stroke-width:1}.asLinea .eje{font-size:11px;fill:#667085}
+.asLinea .traza{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round;stroke:#2f4a6d}
+.asLinea .punto{fill:#2f4a6d;stroke:#fff;stroke-width:2}
+.asLinea.reclamos .traza{stroke:#a33a3a}.asLinea.reclamos .punto{fill:#a33a3a}
+.asLinea .zona{fill:transparent}.asLinea .cursor{stroke:#aab2c0;stroke-width:1}.asLinea .foco{fill:none;stroke:#1f2733;stroke-width:1.5}
+.asLinea .globo{fill:#1f2733}.asLinea .g1{font-size:11px;fill:#c9d2e6}.asLinea .g2{font-size:12.5px;font-weight:600;fill:#fff}
+.asLinea .oculto{display:none}
+@media (max-width:560px){.asPer>span.suave{margin-left:0;width:100%}.asBarras>div{grid-template-columns:minmax(100px,46%) 1fr 28px;gap:8px}}
+
+/* Evolución: línea suave sobre una base, sin grilla */
+.asLinea .base{stroke:#d6dae3;stroke-width:1}
+.asLinea .traza{stroke-width:2.5}
+.asLinea .relleno{fill:#2f4a6d;opacity:.07;stroke:none}
+.asLinea.reclamos .relleno{fill:#a33a3a}
+.asLinea .valor{font-size:12px;font-weight:600;fill:#1f2733}

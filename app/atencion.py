@@ -853,10 +853,41 @@ def detalle_ticket(tid):
     return t
 
 
+MESES_CORTOS = ("ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic")
+
+
+def _evolucion(ts, desde, hasta):
+    """Consultas y reclamos ingresados a lo largo del período: día por día si el período cae dentro de un solo mes; si abarca
+    varios meses, mes por mes."""
+    d0, d1 = datetime.strptime(desde, "%Y-%m-%d").date(), datetime.strptime(hasta, "%Y-%m-%d").date()
+    paso = "dia" if (d0.year, d0.month) == (d1.year, d1.month) else "mes"
+    clave = (lambda d: d) if paso == "dia" else (lambda d: d.replace(day=1))
+    cubos, d = {}, d0
+    while d <= d1:
+        cubos.setdefault(clave(d), [0, 0])
+        d += timedelta(days=1)
+    for t in ts:
+        k = clave(datetime.strptime(t["inicio"][:10], "%Y-%m-%d").date())
+        if k in cubos:
+            cubos[k][t["tipo"] == "Reclamo"] += 1
+    varios = d0.year != d1.year
+    rot = (lambda k: str(k.day)) if paso == "dia" else (lambda k: MESES_CORTOS[k.month - 1] + (f" {k.year % 100:02d}" if varios else ""))
+    return {"paso": paso, "puntos": [{"rotulo": rot(k), "consultas": v[0], "reclamos": v[1]} for k, v in sorted(cubos.items())]}
+
+
 def panel(desde="", hasta=""):
-    f = {"desde": desde, "hasta": hasta}
-    ts = listar_tickets(f)
-    abi, cer = [t for t in ts if t["abierto"]], [t for t in ts if not t["abierto"]]
+    """Lo que ingresó y se resolvió se cuenta dentro del período (por defecto, el mes en curso). Los tickets abiertos, los vencidos
+    y las listas de pendientes son siempre la foto de hoy, sin importar el período."""
+    hoy = datetime.now().date()
+    desde, hasta = str(desde or "").strip() or hoy.replace(day=1).isoformat(), str(hasta or "").strip() or hoy.isoformat()
+    desde, hasta = _fecha_dia(desde, "la fecha inicial"), _fecha_dia(hasta, "la fecha final")
+    if desde > hasta:
+        raise ValueError("La fecha inicial no puede ser posterior a la final.")
+    if int(hasta[:4]) - int(desde[:4]) > 6:
+        raise ValueError("El período no puede superar los 6 años.")
+    todos = listar_tickets({})
+    ts = [t for t in todos if desde <= t["inicio"][:10] <= hasta]
+    abi, cer = [t for t in todos if t["abierto"]], [t for t in ts if not t["abierto"]]
     prom = lambda xs, k: (sum(t[k] for t in xs) / len(xs)) if xs else 0
 
     def top(xs, clave, n=5):
@@ -893,6 +924,8 @@ def panel(desde="", hasta=""):
         "mora_seg": prom(abi, "tardanza_seg"), "area_top": {"area": area_top[0][0], "tickets": area_top[0][1]} if area_top else None,
         "pendientes": [{"tema": k[0], "tipo": k[1], "tickets": n} for k, n in top(abi, lambda t: (t["categoria"], t["tipo"]))],
         "mora_areas": mora, "novedades": novedades(),
+        "desde": desde, "hasta": hasta, "evolucion": _evolucion(ts, desde, hasta),
+        "devoluciones": db.scalar("SELECT COUNT(*) FROM as_devoluciones WHERE SUBSTR(solicitud, 1, 10) BETWEEN ? AND ?", (desde, hasta)),
         "por_especialidad": reparto("especialidad", "Sin especialidad"), "por_os": reparto("os", "Sin obra social"),
         "ultimos": [corto(t) for t in sorted(abi, key=lambda t: t["inicio"], reverse=True)[:5]],
         "mas_vencidos": [corto(t) for t in sorted((t for t in abi if t["vencido"]), key=lambda t: -t["habil_seg"])[:5]],

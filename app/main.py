@@ -158,7 +158,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "22/12/2026 · 17"
+VERSION = "22/12/2026 · 19"
 
 
 @app.get("/api/health")
