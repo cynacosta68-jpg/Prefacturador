@@ -376,6 +376,26 @@ function asFormCerrar(t) {
 
 /* ───────────── Otras gestiones ───────────── */
 
+// Notificación por mail: obligatoria para finalizar un aviso o cerrar una devolución.
+const asNotif = x => !x.notif_fecha ? `<span class="et avi">Pendiente</span>` : x.notif_estado === "error" || x.notif_estado === "sin configurar"
+  ? `<span class="et mal">No salió</span><small>${esc(x.notif_mail)}</small>` : `${asFecha(x.notif_fecha)}<small>${esc(x.notif_mail)}</small>`;
+const asNotifOk = x => !!x.notif_fecha && x.notif_estado !== "error" && x.notif_estado !== "sin configurar";
+function asFormNotif(clase, x, volver) {
+  const p = x.cuenta && AS.bases.profesionales.find(q => q.cuenta === x.cuenta), padron = !!(p && p.mail_ok), que = clase === "aviso" ? "el aviso" : "la devolución";
+  modal(`<h3>${x.notif_fecha ? "Volver a notificar" : "Notificar por mail"} · ${esc(x.numero)}</h3>
+    <p class="suave">Se envía un mail con los datos de ${que}${x.profesional ? ` a ${esc(x.profesional)}` : ""}. Queda la constancia de cuándo, a qué mail y quién lo envió. Sin la notificación no se puede ${clase === "aviso" ? "finalizar" : "registrar el retiro"}.</p>
+    ${x.notif_fecha ? `<p class="suave">Última notificación: ${asFecha(x.notif_fecha)} a ${esc(x.notif_mail)} · ${esc(x.notif_por)}</p>` : ""}
+    <form id="fNot" novalidate><label>${padron ? "Mail (dejalo vacío para usar el del padrón)" : "Mail al que se notifica"}<input type="email" name="mail" maxlength="160" autocomplete="off" ${padron ? `placeholder="Mail del padrón"` : "required"}></label>
+    ${padron ? "" : `<p class="suave">${x.cuenta ? "El profesional no tiene un mail válido en el padrón." : "Este aviso no tiene un profesional asociado."}</p>`}${AS_PIE("Enviar notificación", !!volver)}</form>`);
+  if (volver) { $("#asVolver").textContent = "Volver"; $("#asVolver").onclick = volver; }
+  asEnvio($("#fNot"), async d => {
+    const m = d.mail.trim();
+    if ((m || !padron) && !/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(m)) throw new Error("Indicá un mail válido para notificar.");
+    const r = await api(`/api/atencion/${clase === "aviso" ? "avisos" : "devoluciones"}/${x.id}/notificar`, { json: { mail: m } });
+    cerrarModal(); toast(`Notificación de ${r.numero} enviada a ${r.mail}`); asRecargar();
+  });
+}
+
 VISTAS.as_otras = async () => {
   $("#subtitulo").textContent = "Avisos al profesional y devoluciones de facturación.";
   await asBases();
@@ -383,22 +403,22 @@ VISTAS.as_otras = async () => {
   const abiertas = dv.filas.filter(d => !d.retiro), hist = dv.filas.filter(d => d.retiro);
   const pest = [["avisos", `Avisos (${av.filas.filter(a => !a.fin).length} en curso)`], ["dev", `Devoluciones (${abiertas.length} en curso)`], ["hist", `Historial de devoluciones (${hist.length})`]];
   const colsDev = [{ k: "numero", t: "N.º" }, { k: "profesional", t: "Profesional", f: d => `${esc(d.cuenta)} · ${esc(d.profesional)}` }, { k: "os", t: "Obra social" }, { k: "periodo", t: "Período" },
-    { k: "motivo", t: "Motivo" }, { k: "solicitud", t: "Solicitud", f: d => asFecha(d.solicitud) }, { k: "gest", t: "Gestiones", num: true, f: d => d.gestiones.length }];
+    { k: "motivo", t: "Motivo" }, { k: "solicitud", t: "Solicitud", f: d => asFecha(d.solicitud) }, { k: "notif", t: "Notificado", f: x => asNotif(x) }, { k: "gest", t: "Gestiones", num: true, f: d => d.gestiones.length }];
   let cuerpo;
   if (AS.sub === "avisos") {
     cuerpo = `<div class="barra">${asPuede() ? `<button class="btn primario" id="asNA">+ Nuevo aviso</button>` : ""}</div>` + tabla([{ k: "numero", t: "N.º" }, { k: "tipo", t: "Aviso" },
       { k: "profesional", t: "Profesional", f: a => a.cuenta ? `${esc(a.cuenta)} · ${esc(a.profesional)}` : "—" }, { k: "os", t: "Obra social" },
       { k: "dato", t: "Dato", f: a => esc(a.periodo ? "Período " + a.periodo : a.vence ? "Vence el " + asFecha(a.vence) : `${a.ref_fin} informa pago el ${asFecha(a.fecha_pago)}`) },
-      { k: "inicio", t: "Inicio", f: a => asFecha(a.inicio) }, { k: "fin", t: "Fin", f: a => a.fin ? asFecha(a.fin) : `<span class="et info">En curso</span>` }], av.filas,
-    { vacio: "Todavía no hay avisos.", acciones: a => !a.fin && asPuede() ? `<button class="btn mini" data-finav="${a.id}">Finalizar</button>` : "" });
+      { k: "inicio", t: "Inicio", f: a => asFecha(a.inicio) }, { k: "notif", t: "Notificado", f: x => asNotif(x) }, { k: "fin", t: "Fin", f: a => a.fin ? asFecha(a.fin) : `<span class="et info">En curso</span>` }], av.filas,
+    { vacio: "Todavía no hay avisos.", acciones: a => !a.fin && asPuede() ? `<button class="btn mini" data-notav="${a.id}">${a.notif_fecha ? "Reenviar" : "Notificar"}</button> <button class="btn mini" data-finav="${a.id}" ${asNotifOk(a) ? "" : `disabled title="Primero hay que notificar por mail"`}>Finalizar</button>` : "" });
   } else if (AS.sub === "dev") {
     AS.devSel = new Set([...(AS.devSel || [])].filter(id => abiertas.some(d => d.id === id)));
     const selCol = asPuede() ? [{ k: "sel", t: "", f: d => `<input type="checkbox" data-devsel="${d.id}" aria-label="Tildar ${esc(d.numero)}" ${AS.devSel.has(d.id) ? "checked" : ""}>` }] : [];
     cuerpo = `<div class="barra">${asPuede() ? `<button class="btn primario" id="asND">+ Nueva devolución</button>
       ${abiertas.length ? `<label class="enLinea sinMargen"><input type="checkbox" id="devTodas"> Tildar todas</label><button class="btn ok" id="devRet" disabled>Registrar retiro</button>` : ""}` : ""}</div>` + tabla([...selCol, ...colsDev], abiertas,
-      { vacio: "No hay devoluciones en curso.", acciones: d => `<button class="btn mini" data-dev="${d.id}">Ver</button>` });
+      { vacio: "No hay devoluciones en curso.", acciones: d => `${asPuede() ? `<button class="btn mini" data-notdev="${d.id}">${d.notif_fecha ? "Reenviar" : "Notificar"}</button> ` : ""}<button class="btn mini" data-dev="${d.id}">Ver</button>` });
   } else {
-    cuerpo = tabla([...colsDev, { k: "retiro", t: "Retiro", f: d => asFecha(d.retiro) }, { k: "retira_nombre", t: "Retiró", f: d => d.retira_nombre ? `${esc(d.retira_nombre)}<small>${esc(d.retira_mail)}</small>` : "—" }], hist, { vacio: "Todavía no hay devoluciones cerradas.", acciones: d => `<button class="btn mini" data-dev="${d.id}">Ver</button>` });
+    cuerpo = tabla([...colsDev.filter(c => c.k !== "motivo" && c.k !== "gest"), { k: "retiro", t: "Retiro", f: d => asFecha(d.retiro) }, { k: "retira_nombre", t: "Retiró", f: d => d.retira_nombre ? `${esc(d.retira_nombre)}<small>${esc(d.retira_mail)}</small>` : "—" }], hist, { vacio: "Todavía no hay devoluciones cerradas.", acciones: d => `<button class="btn mini" data-dev="${d.id}">Ver</button>` });
   }
   $("#vista").innerHTML = `${asSoloLectura()}${asSinBase()}<div class="asPest" role="tablist">${pest.map(([id, n]) => `<button role="tab" aria-selected="${id === AS.sub}" data-sub="${id}" class="${id === AS.sub ? "activo" : ""}">${esc(n)}</button>`).join("")}</div>${cuerpo}`;
   $$("[data-sub]").forEach(b => b.onclick = () => { AS.sub = b.dataset.sub; asRecargar(); });
@@ -407,12 +427,18 @@ VISTAS.as_otras = async () => {
     if (!await confirmar(a.tipo === AS.bases.tipos_aviso[2] ? `¿Finalizar el aviso ${a.numero}? Confirmás que la fecha de pago ya fue comunicada a Tesorería.` : `¿Finalizar el aviso ${a.numero}?`, "Finalizar")) return;
     try { await api(`/api/atencion/avisos/${a.id}/finalizar`, { method: "POST" }); toast("Aviso finalizado"); asRecargar(); } catch (e) { fallo(e); }
   });
+  $$("[data-notav]").forEach(b => b.onclick = () => asFormNotif("aviso", av.filas.find(x => x.id === +b.dataset.notav)));
+  $$("[data-notdev]").forEach(b => b.onclick = () => asFormNotif("devolucion", dv.filas.find(x => x.id === +b.dataset.notdev)));
   $$("[data-dev]").forEach(b => b.onclick = () => asVerDev(dv.filas.find(d => d.id === +b.dataset.dev)));
   if ($("#devRet")) {
     const pintar = () => { const n = AS.devSel.size; $("#devRet").disabled = !n; $("#devRet").textContent = n ? `Registrar retiro (${n})` : "Registrar retiro"; $("#devTodas").checked = n > 0 && n === abiertas.length; };
     $$("[data-devsel]").forEach(c => c.onchange = () => { c.checked ? AS.devSel.add(+c.dataset.devsel) : AS.devSel.delete(+c.dataset.devsel); pintar(); });
     $("#devTodas").onchange = e => { AS.devSel = new Set(e.target.checked ? abiertas.map(d => d.id) : []); $$("[data-devsel]").forEach(c => c.checked = e.target.checked); pintar(); };
-    $("#devRet").onclick = () => asFormRetiro(abiertas.filter(d => AS.devSel.has(d.id)));
+    $("#devRet").onclick = () => {
+      const sel = abiertas.filter(d => AS.devSel.has(d.id)), faltan = sel.filter(d => !asNotifOk(d));
+      if (faltan.length) return toast(`Falta notificar por mail: ${faltan.map(d => d.numero).join(", ")}. Sin la notificación no se puede registrar el retiro.`, true);
+      asFormRetiro(sel);
+    };
     pintar();
   }
   $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { const d = AS.sub !== "avisos" && dv.filas.find(x => x.id === +tr.dataset.id); if (d) asVerDev(d); });
@@ -422,7 +448,7 @@ VISTAS.as_otras = async () => {
 
 function asFormAviso() {
   const B = AS.bases, T = B.tipos_aviso;
-  modal(`<h3>Nuevo aviso</h3><p class="suave">La fecha de inicio la pone el sistema. Se finaliza cuando la gestión terminó.</p>
+  modal(`<h3>Nuevo aviso</h3><p class="suave">La fecha de inicio la pone el sistema. Para finalizarlo, antes hay que notificarlo por mail.</p>
     <form id="fAv" novalidate><div class="rejilla">
       <label class="ancha">Tipo de aviso<select name="tipo">${asOpc(T)}</select></label>
       <label class="ancha" data-para="0 1">Profesional<input name="prof" list="asProfs" autocomplete="off" placeholder="Cuenta o apellido"></label>${asListaProf()}
@@ -447,7 +473,7 @@ function asFormAviso() {
 
 function asFormDev() {
   const B = AS.bases;
-  modal(`<h3>Nueva devolución de facturación</h3><p class="suave">La fecha de solicitud la pone el sistema. Se cierra al cargar la fecha de retiro.</p>
+  modal(`<h3>Nueva devolución de facturación</h3><p class="suave">La fecha de solicitud la pone el sistema. Se notifica por mail al profesional y se cierra al registrar el retiro.</p>
     <form id="fDv" novalidate><div class="rejilla">
       <label class="ancha">Profesional<input name="prof" list="asProfs" autocomplete="off" placeholder="Cuenta o apellido"></label>${asListaProf()}
       <label>Obra social<select name="os">${asOpc(B.obras.map(x => x.nombre), "", "Elegí…")}</select></label>
@@ -493,17 +519,21 @@ function asVerDev(d) {
   modal(`<div class="asCab"><h3>Devolución ${esc(d.numero)}</h3>${d.retiro ? `<span class="et ok">Retirada</span>` : `<span class="et info">En curso</span>`}</div>
     <dl class="detalleFila">${dato("Profesional", d.cuenta + " · " + d.profesional)}${dato("Obra social", d.os)}${dato("Período", d.periodo)}
       ${dato("Solicitud", asFecha(d.solicitud))}${dato("Retiro", asFecha(d.retiro))}${dato("Cargada por", d.creado_por)}
+      ${dato("Notificada por mail", d.notif_fecha ? `${asFecha(d.notif_fecha)} · ${d.notif_mail} · ${d.notif_por}${asNotifOk(d) ? "" : " · el mail no salió"}` : "Pendiente")}
       ${d.retiro ? dato("Retiró", d.retira_nombre) + dato("Mail de quien retiró", d.retira_mail) + dato("Retiro registrado por", d.cerrado_por + (d.retiro_registrado ? " · " + asFecha(d.retiro_registrado) : "")) : ""}</dl>
     <p class="asTexto"><b>Motivo.</b> ${esc(d.motivo)}</p>
     <h3>Gestiones</h3>
     ${d.gestiones.length ? `<ul class="asLista">${d.gestiones.map(g => `<li><span>${asFecha(g.fecha)} · ${esc(g.usuario)}</span><p>${esc(g.texto)}</p></li>`).join("")}</ul>` : `<p class="suave">Sin gestiones registradas.</p>`}
     ${edita ? `<form id="fG" class="asEnLinea"><label>Nueva gestión (la fecha la pone el sistema)<textarea name="texto" rows="2" maxlength="1000" required></textarea></label><button class="btn primario">Agregar gestión</button></form>
-      <p><button type="button" class="btn ok" id="devUno">Registrar retiro…</button> <span class="suave">Pide la fecha y el nombre y mail de quien retira.</span></p>` : ""}
+      <p><button type="button" class="btn" id="devNot">${d.notif_fecha ? "Volver a notificar por mail…" : "Notificar por mail…"}</button>
+        <button type="button" class="btn ok" id="devUno" ${asNotifOk(d) ? "" : "disabled"}>Registrar retiro…</button>
+        <span class="suave">${asNotifOk(d) ? "Pide la fecha y el nombre y mail de quien retira." : "Para registrar el retiro, antes hay que notificar por mail."}</span></p>` : ""}
     <p id="asErr" class="error" role="alert"></p><div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
   if (!edita) return;
   const otra = async () => { await asRecargar(); const n = (await api("/api/atencion/devoluciones")).filas.find(x => x.id === d.id); if (n) asVerDev(n); };
   asEnvio($("#fG"), async x => { await api(`/api/atencion/devoluciones/${d.id}/gestiones`, { json: { texto: x.texto } }); toast("Gestión agregada"); await otra(); });
   $("#devUno").onclick = () => asFormRetiro([d], () => asVerDev(d));
+  $("#devNot").onclick = () => asFormNotif("devolucion", d, () => asVerDev(d));
 }
 
 /* ───────────── Padrón de profesionales ───────────── */

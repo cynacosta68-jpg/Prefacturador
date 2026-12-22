@@ -130,7 +130,8 @@ def preparar():
         for sentencia in SCHEMA.split(";"):
             if sentencia.strip():
                 c.execute(sentencia)
-        nuevas = {"as_tickets": ("resp_hash", "resp_vence", "resp_persona", "evid_al_prof"), "as_acciones": ("origen",), "as_adjuntos": ("al_prof",), "as_devoluciones": ("retira_nombre", "retira_mail", "retiro_registrado"),
+        nuevas = {"as_tickets": ("resp_hash", "resp_vence", "resp_persona", "evid_al_prof"), "as_acciones": ("origen",), "as_adjuntos": ("al_prof",), "as_devoluciones": ("retira_nombre", "retira_mail", "retiro_registrado", "notif_fecha", "notif_mail", "notif_por", "notif_estado"),
+                  "as_avisos": ("notif_fecha", "notif_mail", "notif_por", "notif_estado"),
                   "as_profesionales": ("resp_fiscal", "arca_estado", "cat_monotributo", "arca_fecha")}
         for tabla, columnas in nuevas.items():
             hay = [r[1] for r in c.execute(f"PRAGMA table_info({tabla})").fetchall()]
@@ -1140,12 +1141,79 @@ def finalizar_aviso(aid, usuario):
             raise LookupError("Aviso inexistente.")
         if a["fin"]:
             raise ValueError("Ese aviso ya está finalizado.")
+        _exigir_notif(a)
         c.execute("UPDATE as_avisos SET fin=?, cerrado_por=? WHERE id=?", (ahora_txt(), usuario, aid))
     return {"numero": a["numero"], "tipo": a["tipo"]}
 
 
 def listar_avisos():
     return db.q("SELECT * FROM as_avisos ORDER BY id DESC")
+
+
+# ── Notificación por mail: obligatoria para finalizar un aviso o cerrar una devolución ──
+
+def _exigir_notif(x):
+    if not x["notif_fecha"]:
+        raise ValueError(f"Falta notificar por mail {x['numero']}: sin la notificación no se puede cerrar.")
+    if x["notif_estado"] == "error":
+        raise ValueError(f"El mail de notificación de {x['numero']} no salió. Volvé a notificar antes de cerrar.")
+
+
+def _dma(f):
+    return f"{f[8:10]}/{f[5:7]}/{f[:4]}"
+
+
+def _texto_notif(clase, x):
+    """Asunto y párrafos del mail de notificación."""
+    saludo = f"Estimado/a {x['profesional']}:" if x["profesional"] else "Estimados:"
+    if clase == "devolucion":
+        return (f"Devolución de facturación {x['numero']} · {x['os']} {x['periodo']}",
+                [saludo, f"Le informamos que {x['os']} devolvió facturación suya del período {x['periodo']}.", f"Motivo: {x['motivo']}",
+                 "Puede pasar a retirarla por el Colegio. Al retirarla le pediremos nombre y mail de quien retira.", f"Referencia: {x['numero']}"])
+    if x["tipo"] == TIPOS_AVISO[0]:
+        return (f"Pedido de factura de ARCA · {x['os']} {x['periodo']}",
+                [saludo, f"Le solicitamos que nos envíe la factura de ARCA correspondiente a {x['os']}, período {x['periodo']}.", f"Referencia: {x['numero']}"])
+    if x["tipo"] == TIPOS_AVISO[1]:
+        return ("Vencimiento de su matrícula provincial",
+                [saludo, f"Le recordamos que su matrícula provincial vence el {_dma(x['vence'])}. Le pedimos que nos acerque la renovación para mantener sus datos al día.",
+                 f"Referencia: {x['numero']}"])
+    return (f"Fecha de pago informada · {x['os']}",
+            [saludo, f"{x['os']} informó, a través de {x['ref_fin']}, que la fecha de pago es el {_dma(x['fecha_pago'])}.", f"Referencia: {x['numero']}"])
+
+
+def _notif_estado(tabla, xid, estado):
+    with db.tx() as c:
+        c.execute(f"UPDATE {tabla} SET notif_estado=? WHERE id=?", (estado, xid))
+
+
+def notificar(clase, xid, mail, usuario):
+    """Manda el mail de notificación y deja constancia de cuándo, a qué mail y quién lo mandó. Si no se indica un mail, va al del padrón."""
+    tabla = {"aviso": "as_avisos", "devolucion": "as_devoluciones"}[clase]
+    if not mail_configurado():
+        raise ValueError("El envío de mails no está configurado: no se puede notificar.")
+    mail = str(mail or "").strip()[:160]
+    with db.tx() as c:
+        x = c.execute(f"SELECT * FROM {tabla} WHERE id=?", (xid,)).fetchone()
+        if not x:
+            raise LookupError("Aviso inexistente." if clase == "aviso" else "Devolución inexistente.")
+        x = dict(x)
+        if x.get("fin") or x.get("retiro"):
+            raise ValueError("Ya está cerrado: no se puede notificar.")
+        if not mail and x["cuenta"]:
+            p = c.execute("SELECT mail FROM as_profesionales WHERE UPPER(cuenta)=?", (x["cuenta"].upper(),)).fetchone()
+            mail = (p["mail"] or "").strip() if p else ""
+            if not mail_valido(mail):
+                raise ValueError("El profesional no tiene un mail válido en el padrón: escribí el mail al que hay que notificar.")
+        if not mail_valido(mail):
+            raise ValueError("Indicá un mail válido para notificar.")
+        ahora = ahora_txt()
+        c.execute(f"UPDATE {tabla} SET notif_fecha=?, notif_mail=?, notif_por=?, notif_estado='enviando' WHERE id=?", (ahora, mail, usuario, xid))
+        if clase == "devolucion":
+            c.execute("INSERT INTO as_gestiones(devolucion_id, fecha, usuario, texto) VALUES (?,?,?,?)", (xid, ahora, usuario, f"Notificado por mail a {mail}"))
+    asunto, parrafos = _texto_notif(clase, x)
+    enviar_mail([mail], asunto, "\n\n".join(parrafos + ["Atención al socio · Colegio Médico del Sur del Chubut"]), x["numero"],
+                al_terminar=lambda estado: _notif_estado(tabla, xid, estado), html_cuerpo=_html(parrafos))
+    return {"numero": x["numero"], "mail": mail}
 
 
 def crear_devolucion(d, usuario):
@@ -1210,6 +1278,7 @@ def registrar_retiro(ids, fecha, nombre, mail, usuario):
     with db.tx() as c:
         for did in ids:
             d = _dev_abierta(c, did)
+            _exigir_notif(d)
             if fecha < d["solicitud"][:10]:
                 raise ValueError(f"La fecha de retiro no puede ser anterior a la solicitud de {d['numero']} ({d['solicitud'][8:10]}/{d['solicitud'][5:7]}/{d['solicitud'][:4]}).")
             c.execute("UPDATE as_devoluciones SET retiro=?, cerrado_por=?, retira_nombre=?, retira_mail=?, retiro_registrado=? WHERE id=?",

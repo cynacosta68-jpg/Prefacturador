@@ -158,7 +158,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "22/12/2026 · 19"
+VERSION = "22/12/2026 · 20"
 
 
 @app.get("/api/health")
@@ -1661,6 +1661,20 @@ async def as_aviso_alta(request: Request, u=Gestor):
 def as_aviso_fin(aid: int, u=Gestor):
     r = atencion.finalizar_aviso(aid, u["usuario"])
     A(u, "atencion.aviso.finalizar", None, "aviso", r["numero"], tipo=r["tipo"])
+    return r
+
+
+@app.post("/api/atencion/avisos/{aid}/notificar")
+async def as_aviso_notif(aid: int, request: Request, u=Gestor):
+    r = atencion.notificar("aviso", aid, (await request.json()).get("mail"), u["usuario"])
+    A(u, "atencion.aviso.notificar", None, "aviso", r["numero"], mail=r["mail"])
+    return r
+
+
+@app.post("/api/atencion/devoluciones/{did}/notificar")
+async def as_dev_notif(did: int, request: Request, u=Gestor):
+    r = atencion.notificar("devolucion", did, (await request.json()).get("mail"), u["usuario"])
+    A(u, "atencion.devolucion.notificar", None, "devolucion", r["numero"], mail=r["mail"])
     return r
 
 
