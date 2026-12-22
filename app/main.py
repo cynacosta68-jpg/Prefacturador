@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import asyncio
 import os
 import re
 import threading
@@ -1681,6 +1682,21 @@ async def as_importar(que: str, archivo: UploadFile = File(...), u=Gestor):
         raise HTTPException(404, "Importación inexistente.")
     A(u, "atencion.importar." + que, None, "config", None, archivo=(archivo.filename or "")[:120],
       **{k: (len(v) if isinstance(v, list) else v) for k, v in r.items()})
+    return r
+
+
+@app.post("/api/atencion/mail-prueba")
+async def as_mail_prueba(request: Request, u=Gestor):
+    d = await request.json()
+    r = await asyncio.to_thread(atencion.mail_de_prueba, d.get("para"))
+    A(u, "atencion.mail.prueba", None, "config", None, para=r["para"], enviado=r["enviado"])
+    return r
+
+
+@app.post("/api/atencion/tickets/{tid}/reenviar")
+def as_ticket_reenviar(tid: int, request: Request, u=Gestor):
+    r = atencion.reenviar_cierre(tid, u["usuario"], _base_url(request))
+    A(u, "atencion.ticket.reenviar_mail", None, "ticket", r["numero"])
     return r
 
 

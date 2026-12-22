@@ -6,6 +6,7 @@ Reglas que valen para todo el módulo:
 - Los plazos (alerta al día, vencimiento a los dos días) corren en días hábiles.
 """
 import hashlib
+import html
 import io
 import os
 import re
@@ -431,7 +432,54 @@ def derivar(tid, d, usuario):
             raise ValueError("Esa persona no pertenece al área elegida.")
         c.execute("UPDATE as_tickets SET estatus='Derivado', deriv_area=?, deriv_persona=? WHERE id=?", (area["nombre"], persona, tid))
         _evento(c, tid, usuario, "Derivado", "Derivado a " + area["nombre"] + (f" · {persona}" if persona else ""))
-    return {"numero": t["numero"], "estatus": "Derivado", "area": area["nombre"], "persona": persona}
+        aviso = ""
+        if persona:
+            mail = (c.execute("SELECT mail FROM as_personas WHERE area=? AND nombre=?", (area["nombre"], persona)).fetchone()["mail"] or "").strip()
+            # Copia: quien conduce el área derivada (jefe, coordinador o gerente). Si el área no tiene, la jefatura de Atención al socio.
+            jefes = [(j["nombre"], j["mail"].strip()) for j in c.execute("SELECT nombre, cargo, mail FROM as_personas WHERE area=? AND activo=1 AND nombre<>?",
+                                                                       (area["nombre"], persona)).fetchall()
+                     if norm(j["cargo"]).startswith(CARGOS_JEFE) and mail_valido(j["mail"])]
+            if jefes:
+                copia, copia_txt = [m for _, m in jefes], "con copia a " + ", ".join(n for n, _ in jefes)
+            else:
+                jef = (c.execute("SELECT valor FROM as_config WHERE clave='jefatura_mail'").fetchone() or {"valor": ""})["valor"] or ""
+                copia = [jef] if mail_valido(jef) else []
+                copia_txt = ("con copia a la jefatura de Atención al socio (el área no tiene jefe con mail cargado)" if copia
+                             else "sin copia: el área no tiene jefe con mail cargado y falta el mail de la jefatura")
+            if not mail_valido(mail):
+                aviso = "sin mail"
+                _evento(c, tid, "sistema", "Mail no enviado", f"{persona} no tiene un mail cargado en Configuración: avisale por otro medio")
+            else:
+                aviso = "enviado"
+    if aviso == "enviado":
+        _enviar_derivacion({**t, "deriv_area": area["nombre"]}, persona, mail, copia, copia_txt, usuario)
+    return {"numero": t["numero"], "estatus": "Derivado", "area": area["nombre"], "persona": persona, "aviso": aviso}
+
+
+CARGOS_JEFE = ("jefe", "jefa", "coordinador", "gerente")
+
+
+def _enviar_derivacion(t, persona, mail, copia, copia_txt, usuario):
+    """Avisa por mail a la persona a la que se derivó el ticket, con copia al jefe de su área. Esa persona no entra a la aplicación:
+    el mail lleva los datos que necesita para gestionarlo y se responde a la casilla de Atención al socio."""
+    tipo, tid = t["tipo"].lower(), t["id"]
+    saludo = f"Hola {persona}:"
+    hecho = f"Atención al socio te derivó {'la' if tipo == 'consulta' else 'el'} {tipo} {t['numero']} para su gestión (área {t['deriv_area']})."
+    datos = (f"Profesional: {t['cuenta']} · {t['profesional']}\nEspecialidad: {t['especialidad'] or '—'}\nObra social: {t['os'] or '—'}\n"
+             f"Categoría: {t['categoria']}\nOrigen: {t['origen']}\nIngresó: {t['inicio'][8:10]}/{t['inicio'][5:7]}/{t['inicio'][:4]} {t['inicio'][11:16]}\n"
+             f"Derivado por: {usuario}")
+    desc = "Descripción:\n" + t["descripcion"] if t["descripcion"] else ""
+    plazo = "El plazo máximo es de 2 días hábiles desde el ingreso. Para informar la gestión o la respuesta, respondé este mail."
+    copia = [m for m in copia if m.strip().lower() != mail.lower()]
+
+    def al_terminar(estado):
+        with db.tx() as c:
+            _evento(c, tid, "sistema", "Mail de derivación" if estado == "enviado" else "Mail no enviado",
+                    f"Se avisó por mail a {persona}, {copia_txt}"
+                    if estado == "enviado" else ("El envío de mails no está configurado" if estado == "sin configurar" else f"Falló el aviso por mail a {persona}"))
+
+    enviar_mail([mail], f"Te derivaron {'la' if tipo == 'consulta' else 'el'} {tipo} {t['numero']}", "\n\n".join(x for x in (saludo, hecho, datos, desc, plazo, "Atención al socio") if x),
+                t["numero"], al_terminar=al_terminar, cc=copia, html_cuerpo=_html([saludo, hecho, datos, desc, plazo]))
 
 
 def registrar_accion(tid, texto, usuario):
@@ -493,7 +541,7 @@ def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario
     ext = _validar_evidencia(nombre_archivo, contenido)
     archivo = f"{uuid.uuid4().hex}.{ext}"      # nombre al azar: el nombre original solo se guarda como texto
     ruta = os.path.join(DIR_EVIDENCIAS, archivo)
-    token = secrets.token_urlsafe(32)
+    token = secrets.token_urlsafe(16)
     with db.tx() as c:
         t = _abierto(c, tid)
         with open(ruta, "wb") as f:
@@ -513,12 +561,94 @@ def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario
         if not con_mail:
             _evento(c, tid, "sistema", "Mail no enviado", "El profesional no tiene un mail válido en la base de profesionales")
     if con_mail:
-        tipo = t["tipo"].lower()
-        cuerpo = (f"Estimado/a {t['profesional']}:\n\nSu {tipo} {t['numero']} fue cerrado y está resuelto.\n\nRespuesta:\n{respuesta}\n\n"
-                  f"¿Cuál es su satisfacción con la gestión de su {tipo}? Puntúe del 1 (muy malo) al 5 (excelente) y, si quiere, deje un comentario:\n"
-                  f"{url_base.rstrip('/')}/encuesta/{token}\n\nEl enlace vale por {ENCUESTA_DIAS} días y se puede usar una sola vez.\n\nAtención al socio")
-        enviar_mail([mail], f"Su {tipo} {t['numero']} fue resuelto", cuerpo, t["numero"], al_terminar=lambda estado: _mail_cierre(tid, estado))
+        _enviar_cierre(t, respuesta, mail, token, url_base)
     return {"numero": t["numero"], "mail": con_mail}
+
+
+def _html(parrafos, boton=None):
+    """Arma el cuerpo HTML de un mail. Cada párrafo llega como texto y se escapa acá; boton = (texto, url)."""
+    cuerpo = "".join(f'<p style="margin:0 0 14px">{html.escape(p).replace(chr(10), "<br>")}</p>' for p in parrafos if p)
+    if boton:
+        cuerpo += (f'<p style="margin:6px 0 18px"><a href="{html.escape(boton[1], quote=True)}" style="display:inline-block;background:#2f4a6d;color:#ffffff;'
+                   f'text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:6px">{html.escape(boton[0])}</a></p>')
+    return ('<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2733;max-width:560px">'
+            + cuerpo + '<p style="margin:18px 0 0;color:#667085">Atención al socio · Colegio Médico del Sur del Chubut</p></div>')
+
+
+def _enviar_cierre(t, respuesta, mail, token, url_base):
+    tipo, tid = t["tipo"].lower(), t["id"]
+    enlace = f"{url_base.rstrip('/')}/encuesta/{token}"
+    saludo, hecho = f"Estimado/a {t['profesional']}:", f"Su {tipo} {t['numero']} fue cerrado y está resuelto."
+    pregunta = f"¿Cuál es su satisfacción con la gestión de su {tipo}? Puntúe del 1 (muy malo) al 5 (excelente) y, si quiere, deje un comentario."
+    vale = f"El enlace vale por {ENCUESTA_DIAS} días y se puede usar una sola vez."
+    texto = f"{saludo}\n\n{hecho}\n\nRespuesta:\n{respuesta}\n\n{pregunta}\n{enlace}\n\n{vale}\n\nAtención al socio"
+    enviar_mail([mail], f"Su {tipo} {t['numero']} fue resuelto", texto, t["numero"], al_terminar=lambda estado: _mail_cierre(tid, estado),
+                html_cuerpo=_html([saludo, hecho, "Respuesta:\n" + respuesta, pregunta], ("Responder la encuesta", enlace)) .replace("</div>", f'<p style="margin:10px 0 0;color:#667085;font-size:12px">{html.escape(vale)}</p></div>'))
+
+
+def reenviar_cierre(tid, usuario, url_base):
+    """Vuelve a mandar el aviso de cierre de un ticket cuyo mail no salió. Genera un enlace de encuesta nuevo (el anterior deja de valer)."""
+    if not mail_configurado():
+        raise ValueError("El envío de mails no está configurado.")
+    token = secrets.token_urlsafe(16)
+    with db.tx() as c:
+        t = c.execute("SELECT * FROM as_tickets WHERE id=?", (tid,)).fetchone()
+        if not t:
+            raise LookupError("Ticket inexistente.")
+        t = dict(t)
+        if t["estatus"] != "Cerrado":
+            raise ValueError("El ticket todavía no está cerrado.")
+        if t["mail_cierre"] == "enviado":
+            raise ValueError("El mail de cierre de este ticket ya fue enviado.")
+        if t["mail_cierre"] == "pendiente":
+            raise ValueError("El mail de este ticket se está enviando. Esperá unos segundos y volvé a abrirlo.")
+        p = c.execute("SELECT mail FROM as_profesionales WHERE cuenta=?", (t["cuenta"],)).fetchone()
+        mail = (p["mail"] or "").strip() if p else ""
+        if not mail_valido(mail):
+            raise ValueError("El profesional no tiene un mail válido en la base de profesionales.")
+        vence = (datetime.now() + timedelta(days=ENCUESTA_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+        c.execute("UPDATE as_tickets SET fb_hash=?, fb_vence=?, mail_cierre='pendiente' WHERE id=?", (hashlib.sha256(token.encode()).hexdigest(), vence, tid))
+        _evento(c, tid, usuario, "Reenvío del mail", "Se vuelve a enviar el aviso de cierre con la encuesta")
+    _enviar_cierre(t, t["respuesta"] or "", mail, token, url_base)
+    return {"numero": t["numero"]}
+
+
+ERRORES_MAIL = {
+    "SMTPAuthenticationError": "El servidor de correo rechazó el usuario o la contraseña (SMTP_USER / SMTP_PASSWORD).",
+    "SSLCertVerificationError": "El certificado del servidor de correo no es válido o es de otro dominio: lo corrige el proveedor del correo.",
+    "SSLError": "No se pudo establecer la conexión segura: revisá que SMTP_PORT sea 465 (SSL) o 587 (STARTTLS) según el servidor.",
+    "TimeoutError": "El servidor de correo no responde: este servidor no llega a ese puerto, o SMTP_HOST / SMTP_PORT están mal.",
+    "ConnectionRefusedError": "El servidor de correo rechazó la conexión en ese puerto (SMTP_PORT).",
+    "gaierror": "No se encontró el servidor de correo: revisá SMTP_HOST.",
+    "SMTPRecipientsRefused": "El servidor de correo rechazó la dirección de destino.",
+    "SMTPSenderRefused": "El servidor de correo rechazó la dirección del remitente (SMTP_FROM).",
+    "SMTPServerDisconnected": "El servidor de correo cortó la conexión: suele ser la contraseña incorrecta (SMTP_PASSWORD) o el puerto equivocado (465 es SSL, 587 es STARTTLS).",
+}
+
+
+def explicar_error(e):
+    for clase in type(e).__mro__:
+        if clase.__name__ in ERRORES_MAIL:
+            return ERRORES_MAIL[clase.__name__]
+    return "No se pudo enviar (" + type(e).__name__ + ")."
+
+
+def mail_de_prueba(para):
+    """Envía en el momento un mail de prueba y devuelve si salió; si falla, dice por qué en palabras simples."""
+    para = _txt(para, 200)
+    if not mail_valido(para):
+        raise ValueError("Escribí una dirección de mail válida.")
+    if not mail_configurado():
+        raise ValueError("El envío de mails no está configurado.")
+    estado, error = "enviado", ""
+    try:
+        _enviar([para], "Prueba de envío · Atención al socio",
+                "Este es un mail de prueba de la aplicación del Colegio Médico.\n\nSi lo recibiste, el envío de mails de Atención al socio funciona.")
+    except Exception as e:
+        estado, error = "error", explicar_error(e)
+    with db.tx() as c:
+        c.execute("INSERT INTO as_mails(fecha, para, asunto, ref, estado, error) VALUES (?,?,?,?,?,?)", (ahora_txt(), para, "Prueba de envío", "prueba", estado, error))
+    return {"enviado": estado == "enviado", "error": error, "para": para}
 
 
 def _mail_cierre(tid, estado):
@@ -612,14 +742,14 @@ def panel(desde="", hasta=""):
 # ───────────────────────── encuesta de satisfacción (pública, con enlace de un solo uso) ─────────────────────────
 
 def _por_token(c, token):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{30,64}", token or ""):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", token or ""):
         return None
     return c.execute("SELECT id, numero, tipo, fb_vence, fb_nota FROM as_tickets WHERE fb_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
 
 
 def encuesta_info(token):
     """Solo dice a qué ticket corresponde y si todavía se puede responder: no muestra ningún otro dato."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{30,64}", token or ""):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{20,64}", token or ""):
         return None
     t = db.q1("SELECT numero, tipo, fb_vence, fb_nota FROM as_tickets WHERE fb_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
     if not t:
@@ -853,12 +983,16 @@ def mail_configurado():
     return bool(os.environ.get("SMTP_HOST") and (os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER")))
 
 
-def _enviar(para, asunto, cuerpo):
+def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None):
     host, puerto = os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", "587"))
     usuario, clave = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
     m = EmailMessage()
     m["From"], m["To"], m["Subject"] = os.environ.get("SMTP_FROM") or usuario, ", ".join(para), asunto
+    if cc:
+        m["Cc"] = ", ".join(cc)
     m.set_content(cuerpo)
+    if html_cuerpo:
+        m.add_alternative(html_cuerpo, subtype="html")      # quien no vea HTML recibe el texto simple
     ctx = ssl.create_default_context()
     if puerto == 465:
         s = smtplib.SMTP_SSL(host, puerto, timeout=20, context=ctx)
@@ -870,14 +1004,18 @@ def _enviar(para, asunto, cuerpo):
             s.login(usuario, clave)
         s.send_message(m)
     finally:
-        s.quit()
+        try:
+            s.quit()
+        except Exception:      # si el servidor ya cortó, que no tape el error verdadero
+            pass
 
 
-def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None):
+def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=None):
     """Envía en segundo plano y deja constancia en as_mails. Si el correo no está configurado, queda anotado como «sin configurar»."""
     para = sorted({p.strip() for p in para if mail_valido(p)})
     if not para:
         return
+    cc = sorted({p.strip() for p in cc if mail_valido(p)} - set(para))
 
     def tarea():
         estado, error = "enviado", ""
@@ -885,12 +1023,12 @@ def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None):
             estado = "sin configurar"
         else:
             try:
-                _enviar(para, asunto, cuerpo)
+                _enviar(para, asunto, cuerpo, cc, html_cuerpo)
             except Exception as e:      # el fallo de un mail nunca interrumpe la gestión
-                estado, error = "error", type(e).__name__
+                estado, error = "error", explicar_error(e)
         try:
             with db.tx() as c:
-                c.execute("INSERT INTO as_mails(fecha, para, asunto, ref, estado, error) VALUES (?,?,?,?,?,?)", (ahora_txt(), ", ".join(para), asunto, ref, estado, error))
+                c.execute("INSERT INTO as_mails(fecha, para, asunto, ref, estado, error) VALUES (?,?,?,?,?,?)", (ahora_txt(), ", ".join(para) + (" · copia: " + ", ".join(cc) if cc else ""), asunto, ref, estado, error))
             if al_terminar:
                 al_terminar(estado)
         except Exception:

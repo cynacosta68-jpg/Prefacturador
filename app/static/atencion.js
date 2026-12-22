@@ -168,7 +168,7 @@ async function asDetalle(id) {
     ${t.descripcion ? `<p class="asTexto"><b>Descripción.</b> ${esc(t.descripcion)}</p>` : ""}
     ${t.respuesta ? `<p class="asTexto"><b>Respuesta al profesional.</b> ${esc(t.respuesta)}</p>` : ""}
     ${t.tiene_evidencia ? `<p class="asTexto"><b>Evidencia.</b> <button class="btn mini" id="asEvi">Descargar ${esc(t.evidencia_nombre)}</button></p>` : ""}
-    ${t.estatus === "Cerrado" ? `<p class="asTexto"><b>Satisfacción.</b> ${t.fb_nota ? `${asEstrellas(t.fb_nota)} ${t.fb_nota} de 5${t.fb_comentario ? " · «" + esc(t.fb_comentario) + "»" : ""}` : t.mail_cierre === "enviado" ? "Encuesta enviada, todavía sin responder." : t.mail_cierre === "sin mail válido" ? "No se envió la encuesta: el profesional no tiene un mail válido." : "El mail con la encuesta todavía no salió (" + esc(t.mail_cierre || "pendiente") + ")."}</p>` : ""}
+    ${t.estatus === "Cerrado" ? `<p class="asTexto"><b>Satisfacción.</b> ${t.fb_nota ? `${asEstrellas(t.fb_nota)} ${t.fb_nota} de 5${t.fb_comentario ? " · «" + esc(t.fb_comentario) + "»" : ""}` : t.mail_cierre === "enviado" ? "Encuesta enviada, todavía sin responder." : t.mail_cierre === "sin mail válido" ? "No se envió la encuesta: el profesional no tiene un mail válido." : "El mail con la encuesta todavía no salió (" + esc(t.mail_cierre || "pendiente") + ")."}${asPuede() && !t.fb_nota && t.mail_ok && AS.bases.mail_configurado && ["sin configurar", "error"].includes(t.mail_cierre) ? ` <button class="btn mini" id="asReenviar">Reenviar mail de cierre</button>` : ""}</p>` : ""}
     ${edita ? `<div class="fila asAcc"><button class="btn" id="asMod">Modificar datos</button><button class="btn" id="asDer">Derivar</button><button class="btn" id="asAcc">Registrar acción</button><button class="btn ok" id="asFin">Finalizar ticket</button></div>` : ""}
     <h3>Acciones realizadas</h3>
     ${t.acciones.length ? `<ul class="asLista">${t.acciones.map(a => `<li><span>${asFecha(a.fecha)} · ${esc(a.usuario)}${a.editada ? ` · <em>modificada el ${asFecha(a.editada)}</em>` : ""}</span><p>${esc(a.texto)}</p>${edita ? `<button class="btn mini ico-solo" data-acc="${a.id}" title="Corregir el texto" aria-label="Corregir el texto">${ICO_LAPIZ}</button>` : ""}</li>`).join("")}</ul>` : `<p class="suave">Todavía no se registraron acciones.</p>`}
@@ -177,6 +177,10 @@ async function asDetalle(id) {
     <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
   if ($("#asEvi")) $("#asEvi").onclick = async () => {
     try { const r = await api(`/api/atencion/tickets/${t.id}/evidencia`, { crudo: true }); descargarBlob(await r.blob(), t.evidencia_nombre); } catch (e) { fallo(e); }
+  };
+  if ($("#asReenviar")) $("#asReenviar").onclick = async e => {
+    e.target.disabled = true;
+    try { await api(`/api/atencion/tickets/${t.id}/reenviar`, { method: "POST" }); toast("Mail en camino: en unos segundos figura el resultado en la trazabilidad"); setTimeout(() => asDetalle(t.id), 4000); } catch (err) { fallo(err); e.target.disabled = false; }
   };
   if (!edita) return;
   $("#asMod").onclick = () => asFormTicket(t.tipo, t);
@@ -193,7 +197,7 @@ function asFormDerivar(t) {
       <label>¿Precisa derivación?<select name="derivar"><option value="si">Sí, derivar</option><option value="no">No precisa derivación</option></select></label>
       <label>Área<select name="area">${asOpc(Object.keys(areas), t.deriv_area || t.area)}</select></label>
       <label>Persona (opcional)<select name="persona"></select></label>
-    </div>${AS_PIE("Guardar", true)}</form>`);
+    </div><p class="suave">Si elegís una persona, le llega un mail con los datos del ticket, con copia al jefe o coordinador de esa área.</p>${AS_PIE("Guardar", true)}</form>`);
   const f = $("#fD");
   const personas = () => { f.persona.innerHTML = `<option value="">Toda el área</option>` + (areas[f.area.value] || []).map(p => `<option value="${esc(p.nombre)}" ${p.nombre === t.deriv_persona ? "selected" : ""}>${esc(p.nombre)}${p.cargo ? " · " + esc(p.cargo) : ""}</option>`).join(""); };
   const estado = () => { f.area.disabled = f.persona.disabled = f.derivar.value === "no"; };
@@ -201,7 +205,7 @@ function asFormDerivar(t) {
   $("#asVolver").onclick = () => asDetalle(t.id);
   asEnvio(f, async d => {
     const r = await api(`/api/atencion/tickets/${t.id}/derivar`, { json: { derivar: d.derivar === "si", area: d.area, persona: d.persona } });
-    toast(d.derivar === "si" ? `Derivado a ${r.area}` : "Sin derivación: el estatus no cambia");
+    toast(d.derivar !== "si" ? "Sin derivación: el estatus no cambia" : `Derivado a ${r.area}` + (r.aviso === "enviado" ? ` · se avisa por mail a ${r.persona}` : r.aviso === "sin mail" ? ` · ${r.persona} no tiene mail cargado: avisale por otro medio` : ""), r.aviso === "sin mail");
     asRecargar(); asDetalle(t.id);
   });
 }
@@ -367,6 +371,7 @@ VISTAS.as_config = async () => {
       <div class="tarjeta"><h3>Correo y alertas</h3>
         <p class="suave">${c.mail_configurado ? `Los mails salen desde ${esc(c.mail_desde)}.` : "El envío de mails no está configurado: lo define el administrador del servidor (variables SMTP en Easypanel). Mientras tanto, cada mail queda anotado como no enviado."}</p>
         <form id="fJ" class="fila"><label>Mail de la jefatura (recibe las alertas de vencimiento)<input name="mail" type="email" value="${esc(c.jefatura_mail)}" placeholder="jefatura@…"></label><button class="btn primario">Guardar</button></form>
+        ${c.mail_configurado ? `<form id="fMP" class="fila asSep"><label>Enviar un mail de prueba a<input name="para" type="email" required placeholder="tu@mail…"></label><button class="btn">Enviar prueba</button></form><p id="mpRes" class="suave" role="status"></p>` : ""}
         <p class="suave">Las obras sociales y sus referentes se toman del Portal de presentación.</p></div>
     </div>
     <div class="barra"><h3 class="sinMargen">Personas</h3><span class="sep"></span><button class="btn" id="cArea">+ Área</button><button class="btn primario" id="cPer">+ Persona</button></div>
@@ -381,7 +386,7 @@ VISTAS.as_config = async () => {
     ${tabla([{ k: "fecha", t: "Fecha", f: f => asFecha(f.fecha) }, { k: "nombre", t: "Feriado" }], c.feriados.map(f => ({ ...f, id: f.fecha })),
     { vacio: "Sin feriados cargados.", acciones: f => `<button class="btn mini ico-solo peligro" data-fer="${esc(f.fecha)}" title="Quitar" aria-label="Quitar">${ICO_TACHO}</button>` })}
     ${mails ? `<div class="barra asSep"><h3 class="sinMargen">Registro de mails</h3></div>${tabla([{ k: "fecha", t: "Fecha", f: m => asFecha(m.fecha) }, { k: "ref", t: "Ref." }, { k: "para", t: "Para" }, { k: "asunto", t: "Asunto" },
-      { k: "estado", t: "Estado", f: m => `<span class="et ${m.estado === "enviado" ? "ok" : "avi"}">${esc(m.estado)}</span>` }], mails, { vacio: "Todavía no se generó ningún mail." })}` : ""}`;
+      { k: "estado", t: "Estado", f: m => `<span class="et ${m.estado === "enviado" ? "ok" : "avi"}">${esc(m.estado)}</span>` }, { k: "error", t: "Motivo del error" }], mails, { vacio: "Todavía no se generó ningún mail." })}` : ""}`;
   $$("#vista .tabla").forEach(t => t.classList.add("tablaCorta"));
   $$("[data-imp]").forEach(b => b.onclick = async () => {
     const arch = $("#" + b.dataset.de).files[0];
@@ -396,6 +401,17 @@ VISTAS.as_config = async () => {
   const guardar = async (que, d, msg) => { await api("/api/atencion/config/" + que, { json: d }); cerrarModal(); toast(msg); asRecargar(); };
   asEnvio($("#fJ"), d => guardar("jefatura", d, "Mail de la jefatura guardado"));
   asEnvio($("#fF"), d => guardar("feriado", d, "Feriado agregado"));
+  if ($("#fMP")) $("#fMP").onsubmit = async e => {
+    e.preventDefault();
+    const b = e.target.querySelector("button"), res = $("#mpRes");
+    b.disabled = true; res.className = "suave"; res.textContent = "Enviando…";
+    try {
+      const r = await api("/api/atencion/mail-prueba", { json: { para: e.target.para.value } });
+      res.className = r.enviado ? "aviso ok" : "aviso mal";
+      res.textContent = r.enviado ? `El servidor de correo aceptó el mail para ${r.para}. Revisá esa casilla (también el correo no deseado).` : r.error;
+    } catch (err) { res.className = "aviso mal"; res.textContent = err.message; }
+    b.disabled = false;
+  };
   $$("[data-fer]").forEach(b => b.onclick = () => guardar("feriado", { fecha: b.dataset.fer, quitar: true }, "Feriado quitado").catch(fallo));
   const estado = x => x ? `<label>Estado<select name="activo"><option value="1">Activa</option><option value="" ${x.activo ? "" : "selected"}>Inactiva</option></select></label>` : "";
   const formPer = p => {

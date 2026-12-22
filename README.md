@@ -56,6 +56,8 @@ Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en 
 - **Repetidas**: si el mismo profesional vuelve a contactar por la misma categoría y tipo mientras el ticket sigue abierto, no se crea
   otro: se suma un contacto («veces») y queda en la trazabilidad.
 - **Plazos en días hábiles** (sin sábados, domingos ni feriados cargados en Configuración): alerta por mail al día, vencido a los dos.
+  Al derivar a una persona se le envía un mail con los datos del ticket, con copia al jefe, coordinador o gerente
+  de esa área (si el área no tiene uno con mail, a la jefatura de Atención al socio).
   La alerta va a quien cargó el ticket (mail del usuario), a la jefatura (Configuración) y al área o persona derivada.
 - **Acciones**: no se eliminan. Se puede corregir el texto; la fecha original no cambia y el texto anterior queda en la trazabilidad.
 - **Cierre**: exige respuesta, un archivo de evidencia (PDF, PNG o JPG, hasta 5 MB; se verifica el contenido, no solo la extensión)
@@ -68,6 +70,8 @@ Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en 
   referentes salen del Portal de presentación; áreas, personas y categorías se editan en Configuración.
 - **Mails**: salen de la cuenta definida con las variables `SMTP_*` (ver `.env.example`). Sin configurar, la sección funciona y cada
   mail queda anotado en «Registro de mails» como no enviado.
+  En Configuración hay un botón «Enviar prueba» que manda un mail en el momento y, si falla, dice el motivo; un ticket cerrado
+  cuyo mail no salió se reenvía desde el ticket («Reenviar mail de cierre»).
 - Todo queda en la auditoría general con acciones `atencion.*`.
 
 ## Grillas de valores

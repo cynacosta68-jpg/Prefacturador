@@ -631,7 +631,9 @@ crea otro: se suma un contacto al que ya existe y te avisa.
 Abrilo con doble clic (o con «Ver»). Desde ahí podés:
 
 - **Modificar datos**: profesional, obra social, origen, categoría y descripción. No cambian el número ni las fechas.
-- **Derivar**: a cualquier área y, si querés, a una persona. «No precisa derivación» deja el estatus como está.
+- **Derivar**: a cualquier área y, si querés, a una persona. Si elegís una persona, le llega un mail con los datos del ticket,
+  con copia al jefe o coordinador de esa área (los mails se cargan en Configuración; si el área no tiene jefe con mail,
+  la copia va a la jefatura de Atención al socio). «No precisa derivación» deja el estatus como está.
 - **Registrar acción**: cada gestión que hagas. Las acciones no se borran; el lápiz permite corregir el texto y queda anotado.
 - **Finalizar ticket**: escribí la respuesta, adjuntá la evidencia (PDF, PNG o JPG de hasta 5 MB) y marcá que el interesado
   confirmó la recepción. Al cerrar, el profesional recibe un mail con la respuesta y una encuesta del 1 al 5.
