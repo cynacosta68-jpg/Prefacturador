@@ -65,6 +65,17 @@ Código: `app/atencion.py` (reglas y tablas `as_*`), rutas `/api/atencion/*` en 
   solo se descarga con sesión iniciada.
 - **Encuesta**: al cerrar se envía un mail al profesional con un enlace de un solo uso (vale 30 días) para puntuar del 1 al 5.
   En la base solo se guarda la huella del enlace. La página `/encuesta/<enlace>` es pública y muestra únicamente el número de ticket.
+- **Responder aquí**: el mail de derivación trae un botón que abre `/responder/<enlace>` (pública, sin sesión). La respuesta queda
+  como una acción del ticket a nombre de esa persona (no se puede corregir ni borrar), pasa el ticket a En tratamiento y aparece
+  como «Novedades sobre su consulta N° …» en la entrada y en el Panel hasta que el operador abre el ticket. El enlace vale 30 días,
+  admite varias respuestas mientras el ticket esté abierto y deja de valer si el ticket se deriva a otra persona o se cierra.
+- **Padrón de profesionales**: sección para ver, buscar, agregar y modificar profesionales (cada cambio queda en la auditoría con el
+  dato anterior y el nuevo). «Actualizar datos fiscales (Arcanum)» consulta en ARCA a todos los que tienen CUIT y guarda
+  responsabilidad fiscal, categoría de monotributo y estado de la clave; también se puede consultar de a uno al editar. Usa las
+  mismas variables `ARCANUM_*` que el padrón de las obras sociales y hace una copia de seguridad antes.
+- **Adjuntos en las acciones**: al registrar una acción, y también desde «Responder aquí», se pueden adjuntar hasta 3 archivos
+  (PDF, PNG, JPG, .xlsx o .docx, 5 MB cada uno; se verifica el contenido). Se guardan con nombre al azar en
+  `/data/atencion/evidencias` y solo se descargan con sesión iniciada; cada descarga queda en la auditoría.
 - **Otras gestiones**: avisos (facturas de ARCA, vencimiento de matrícula, fechas de pago) y devoluciones de facturación con su historial.
 - **Bases**: los profesionales se importan desde un Excel en Configuración (no se suben al repositorio); las obras sociales y sus
   referentes salen del Portal de presentación; áreas, personas y categorías se editan en Configuración.
