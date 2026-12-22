@@ -660,10 +660,15 @@ no les va a llegar el aviso de cierre. **Actualizar datos fiscales (Arcanum)** c
 y actualiza la responsabilidad fiscal, la categoría de monotributo y el estado de la clave; al terminar muestra cuáles cambiaron.
 Dentro del formulario de un profesional, «Consultar en ARCA» hace lo mismo solo para esa persona.
 
-### Gráficos del Panel
+### Período, gráficos y evolución del Panel
 
-El Panel muestra dos gráficos de barras: **consultas y reclamos por especialidad** y **por obra social**. Cada barra suma las consultas
-(azul) y los reclamos (rojo oscuro) de ese grupo; a la derecha están los números. Se muestran los 8 grupos con más tickets y el resto en «Otras».
+Arriba del Panel elegís el período: **Este mes** (es el que viene por defecto), **Últimos 3 meses** o **Elegir fechas**. El período se
+aplica a los ingresos (consultas, reclamos y devoluciones), al tiempo medio de respuesta, a los gráficos y a la satisfacción. Los tickets
+abiertos, los vencidos y las listas de pendientes muestran siempre la situación de hoy.
+
+Los gráficos de barras muestran las consultas (gris) y los reclamos (rojo oscuro) **por especialidad** y **por obra social**: los 8 grupos
+con más tickets y el resto en «Otras». Al hacer clic en la tarjeta **Ingresos** se abre la línea de evolución del período, y ahí elegís
+ver consultas o reclamos. Si el período cae dentro de un mes se ve día por día; si abarca varios meses, mes por mes.
 
 ### Plazos
 
