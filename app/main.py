@@ -162,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 43"
+VERSION = "23/12/2026 · 47"
 
 
 @app.get("/api/health")
@@ -2317,7 +2317,7 @@ async def fp_zip(request: Request, u=Auth):
 @app.post("/api/factprof/presentar/mail")
 async def fp_presentar_mail(request: Request, u=Auth):
     d = await request.json()
-    r = factprof.presentar_mail(d.get("ids"), d.get("destinos"), u["usuario"])
+    r = factprof.presentar_mail(d.get("ids"), d.get("destinos"), u["usuario"], os.environ.get("APP_URL") or str(request.base_url))
     A(u, "factprof.presentar", None, "presentacion", r["codigo"], seccion=r["seccion"], cantidad=r["cantidad"], destinos=r["destinos"])
     return r
 
@@ -2357,6 +2357,33 @@ async def factura_enviar(token: str, request: Request):
     r = (factprof_nc if es_nc else factprof).respuesta_registrar(token, nombre, contenido)
     auditar(r["profesional"], _ip(request), "factprof.comprobante.recibido", entidad="item", entidad_id=f"{r['numero']} · {r['matricula']}", detalle={"archivo": r["archivo"]})
     return {"ok": True}
+
+
+# Presentación a la obra social: pública, con el enlace del mail. Lista los comprobantes de esa presentación para descargarlos.
+@app.get("/api/presentacion/{token}")
+def presentacion_ver(token: str, request: Request):
+    _freno_encuesta(request)
+    r = factprof.presentacion_publica(token)
+    if not r:
+        raise HTTPException(404, "El enlace no es válido o venció.")
+    return r
+
+
+@app.get("/api/presentacion/{token}/archivo/{aid}")
+def presentacion_archivo(token: str, aid: int, request: Request):
+    r = factprof.presentacion_archivo(token, aid)
+    if not r:
+        _freno_encuesta(request)             # solo los pedidos inválidos cuentan para el freno: una presentación puede tener cientos de archivos
+        raise HTTPException(404, "El archivo no está disponible.")
+    ruta, nombre, codigo, matricula = r
+    auditar("obra social", _ip(request), "factprof.presentacion.descarga", entidad="presentacion", entidad_id=codigo, detalle={"archivo": nombre, "matricula": matricula})
+    return FileResponse(ruta, media_type="application/octet-stream", filename=nombre, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/presentacion/{token}")
+def presentacion_pagina(token: str):
+    with open(os.path.join(STATIC, "presentacion.html"), "rb") as f:
+        return Response(f.read(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
 
 
 @app.get("/factura/{token}")

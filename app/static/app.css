@@ -441,3 +441,7 @@ small.rojo{color:var(--mal)}
 .fpComp{margin:6px 0 2px}.fpArch li{border-bottom:1px solid var(--linea,#e3e7ee);padding:8px 0 10px}.fpArch li:last-child{border-bottom:0}.fpArch li .btn.mini{margin-left:8px}
 .ncPaso{border-top:1px solid var(--linea,#e3e7ee);margin-top:14px;padding-top:4px}.ncPaso .barra{margin-top:10px}
 #version.nueva{z-index:60;background:var(--navy,#2c4268);color:#fff;padding:8px 12px;border-radius:8px;pointer-events:auto;opacity:1;font-size:12.5px;box-shadow:0 4px 14px rgba(0,0,0,.18)}#version.nueva .btn{margin-left:6px}
+body.encuesta .tarjeta.ancha{max-width:1100px}.presTabla{max-height:none;margin:14px 0}.presTabla td .btn.mini{margin:2px 4px 2px 0;display:inline-block}
+.presDet{margin:0;padding:0;list-style:none}.presDet li{padding:1px 0;white-space:nowrap}
+.fpFiltros{align-items:center}.fpFiltros label{min-width:220px}.fpFiltros .suave{flex:1}th.movible[data-k]{cursor:pointer}
+table.importes{border-collapse:collapse;min-width:300px;margin:4px 0 16px}table.importes td{padding:6px 0;border-top:1px solid var(--linea)}table.importes tr:first-child td{border-top:0}table.importes td:last-child{text-align:right;padding-left:28px;white-space:nowrap}table.importes tr.tot td{font-weight:700;border-top:2px solid #98a2b3}input.soloLectura{background:#f2f4f7;font-weight:700}

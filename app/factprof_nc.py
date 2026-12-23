@@ -45,6 +45,11 @@ def preparar():
         for s in SCHEMA.split(";"):
             if s.strip():
                 c.execute(s)
+        tiene = {r[1] for r in c.execute("PRAGMA table_info(fp_nc)")}
+        if "exento" not in tiene:            # desglose del débito; los importes ya cargados quedan como exento
+            for col in ("gravado", "iva", "exento"):
+                c.execute(f"ALTER TABLE fp_nc ADD COLUMN {col} REAL")
+            c.execute("UPDATE fp_nc SET gravado=0, iva=0, exento=importe WHERE importe IS NOT NULL")
 
 
 def _evento(c, nid, usuario, tipo, detalle=""):
@@ -85,8 +90,9 @@ def agregar(ids, usuario):
             if c.execute("SELECT 1 FROM fp_nc WHERE item_id=?", (iid,)).fetchone():
                 ya += 1
                 continue
-            nid = c.execute("INSERT INTO fp_nc(item_id, factura_id, estado, importe, creado, creado_por) VALUES (?,?,?,?,?,?)",
-                            (iid, i["factura_id"], "Solicitado", round(i["debitado"] or 0, 2) or None, ahora_txt(), usuario)).lastrowid
+            deb = round(i["debitado"] or 0, 2) or None
+            nid = c.execute("INSERT INTO fp_nc(item_id, factura_id, estado, importe, gravado, iva, exento, creado, creado_por) VALUES (?,?,?,?,?,?,?,?,?)",
+                            (iid, i["factura_id"], "Solicitado", deb, 0 if deb else None, 0 if deb else None, deb, ahora_txt(), usuario)).lastrowid
             _evento(c, nid, usuario, "Solicitado", f"Traída desde la factura {i['numero']} para analizar débitos")
             nuevas += 1
     return {"nuevas": nuevas, "ya_estaban": ya}
@@ -147,13 +153,19 @@ def analizar(nid, d, usuario):
     motivo = factprof._txt(d.get("motivo_debito"), 600)
     corresponde = str(d.get("corresponde") or "").lower()
     motivo_no = factprof._txt(d.get("motivo_no"), 600)
-    imp = round(factprof.importe(d.get("importe")), 2)
+    if any(d.get(k) not in (None, "") for k in ("gravado", "iva", "exento")):
+        grav, iva, exe = (round(factprof.importe(d.get(k) or 0), 2) for k in ("gravado", "iva", "exento"))
+    else:                                    # un importe único se toma como exento
+        grav, iva, exe = 0.0, 0.0, round(factprof.importe(d.get("importe")), 2)
+    if min(grav, iva, exe) < 0:
+        raise ValueError("Los importes del débito no pueden ser negativos.")
+    imp = round(grav + iva + exe, 2)
     if not motivo:
         raise ValueError("Indicá el motivo del débito.")
     if corresponde not in ("si", "no"):
         raise ValueError("Indicá si el débito corresponde o no.")
     if imp <= 0:
-        raise ValueError("Indicá el importe del débito.")
+        raise ValueError("Indicá el importe del débito: neto gravado, IVA o exento.")
     if corresponde == "no" and not motivo_no:
         raise ValueError("Indicá por qué no corresponde el débito.")
     with db.tx() as c:
@@ -163,9 +175,9 @@ def analizar(nid, d, usuario):
         tot = c.execute("SELECT total FROM fp_items WHERE id=?", (n["item_id"],)).fetchone()["total"]
         if imp > round(tot, 2) + 0.005:
             raise ValueError("El débito no puede superar el total a cobrar de la partida.")
-        c.execute("UPDATE fp_nc SET estado='Analizado', motivo_debito=?, importe=?, corresponde=?, motivo_no=?, analizado=? WHERE id=?",
-                  (motivo, imp, corresponde, motivo_no if corresponde == "no" else "", ahora_txt(), nid))
-        _evento(c, nid, usuario, "Analizado", f"{'Corresponde' if corresponde == 'si' else 'No corresponde'} · débito de {factprof._pesos(imp)} · {motivo}"
+        c.execute("UPDATE fp_nc SET estado='Analizado', motivo_debito=?, importe=?, gravado=?, iva=?, exento=?, corresponde=?, motivo_no=?, analizado=? WHERE id=?",
+                  (motivo, imp, grav, iva, exe, corresponde, motivo_no if corresponde == "no" else "", ahora_txt(), nid))
+        _evento(c, nid, usuario, "Analizado", f"{'Corresponde' if corresponde == 'si' else 'No corresponde'} · débito de {factprof._pesos(imp)} (gravado {factprof._pesos(grav)}, IVA {factprof._pesos(iva)}, exento {factprof._pesos(exe)}) · {motivo}"
                 + (f" · {motivo_no}" if corresponde == "no" else ""))
     return {"estado": "Analizado"}
 
@@ -304,7 +316,9 @@ def solicitar_nc(nid, tipo, usuario, url_base):
         mail = (p["mail"] or "").strip() if p else ""
         if not atencion.mail_valido(mail):
             raise ValueError(f"{i['profesional']} no tiene un mail válido en el Padrón: no se le puede solicitar la nota de crédito.")
-        fc = c.execute("SELECT tipo, pto_venta, nro_comp FROM fp_archivos WHERE item_id=? AND COALESCE(nro_comp,'')<>'' ORDER BY id DESC LIMIT 1", (i["id"],)).fetchone()
+        fc = c.execute("SELECT tipo, letra, pto_venta, nro_comp FROM fp_archivos WHERE item_id=? AND COALESCE(nro_comp,'')<>'' ORDER BY id DESC LIMIT 1", (i["id"],)).fetchone()
+        if not fc and c.execute("SELECT 1 FROM fp_archivos WHERE item_id=?", (i["id"],)).fetchone():
+            raise ValueError("La factura del profesional no tiene cargados el punto de venta y el número: completalos en la composición (Ver → Corregir datos) para referenciarla en la nota de crédito.")
         token = secrets.token_urlsafe(16)
         vence = (datetime.now() + timedelta(days=factprof.ENLACE_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
         otra = n["estado"] == "NC solicitada"
@@ -312,21 +326,21 @@ def solicitar_nc(nid, tipo, usuario, url_base):
                   (tipo, mail, hashlib.sha256(token.encode()).hexdigest(), vence, ahora_txt(), nid))
         _evento(c, nid, usuario, "NC re-solicitada" if otra else "NC solicitada", f"{tipo} · mail a {mail}")
         n, i, fc = dict(n), dict(i), dict(fc) if fc else None
-    asociado = f"{fc['tipo'] or 'Factura'} {fc['pto_venta']}-{fc['nro_comp']}" if fc else "la factura emitida oportunamente por esta liquidación"
+    asociado = " ".join(x for x in (fc["tipo"] or "Factura", fc["letra"] or "", f"N.º {fc['pto_venta']}-{fc['nro_comp']}") if x) if fc else "la factura emitida oportunamente por esta liquidación"
     parrafos = [f"Estimado/a Dr./Dra. {i['profesional']}:",
                 "Solicitamos tenga a bien emitir el siguiente comprobante electrónico desde ARCA:",
-                f"Tipo de comprobante: {tipo}",
-                f"Datos del destinatario\nCUIT: {sec['cuit']}\nCondición fiscal: {sec['cond_fiscal']}\nRazón social: {sec['razon_social']}",
-                f"Datos del importe\nTotal de la nota de crédito: {factprof._pesos(n['importe'])}",
-                f"Comprobante asociado: {asociado}",
-                f"Concepto: Débito {sec['nombre']}_Factura CMSC {i['numero']} Período desde {factprof._dma(i['periodo_desde'])} hasta {factprof._dma(i['periodo_hasta'])}. Motivo: {n['motivo_debito']}"]
+                ("t", "Tipo de comprobante", tipo),
+                ("b", "Datos del destinatario", f"CUIT: {sec['cuit']}\nCondición fiscal: {sec['cond_fiscal']}\nRazón social: {sec['razon_social']}"),
+                ("tabla", "Datos del importe", factprof._tabla_importes({"gravado": n["gravado"], "iva": n["iva"], "exento": n["exento"], "total": n["importe"]}, "Total de la nota de crédito")),
+                ("t", "Comprobante asociado (factura que emitió y que esta nota de crédito debe referenciar)", asociado),
+                ("t", "Concepto", f"Débito {sec['nombre']}_Factura CMSC {i['numero']} Período desde {factprof._dma(i['periodo_desde'])} hasta {factprof._dma(i['periodo_hasta'])}. Motivo: {n['motivo_debito']}")]
     if tipo == NCF:
         parrafos.append("Al ser una nota de crédito electrónica MiPyMEs, debe asociarla a la factura de crédito electrónica original.")
     parrafos.append(f"A partir de esta solicitud cuenta con {factprof.PLAZO_HABILES} (dos) días hábiles como máximo para el envío. "
                     "Con el botón «Responder y adjuntar nota de crédito» nos la hace llegar sin necesidad de responder este mail.")
     enlace = f"{url_base.rstrip('/')}/factura/{token}"
     atencion.enviar_mail([mail], f"Solicitud de nota de crédito · MEDIFE · Factura CMSC {i['numero']}",
-                         "\n\n".join(parrafos + ["Responder y adjuntar nota de crédito: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]),
+                         "\n\n".join([factprof._plano(x) for x in parrafos] + ["Responder y adjuntar nota de crédito: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]),
                          f"NC {i['numero']} · {i['matricula']}", al_terminar=lambda estado: _nc_mail_estado(nid, estado),
                          html_cuerpo=factprof._html(parrafos, ("Responder y adjuntar nota de crédito", enlace)), cuenta="FP")
     return {"estado": "NC solicitada", "mail": mail, "tipo": tipo}
@@ -347,6 +361,7 @@ def respuesta_info(token):
         i = c.execute("SELECT i.profesional, f.numero, f.periodo_desde, f.periodo_hasta FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE i.id=?", (n["item_id"],)).fetchone()
         rec = c.execute("SELECT COUNT(*) FROM fp_nc_archivos WHERE nc_id=? AND clase='nc'", (n["id"],)).fetchone()[0]
     return {"nc": True, "profesional": i["profesional"], "os": "MEDIFE", "factura": i["numero"], "tipo": n["nc_tipo"], "total": n["importe"],
+            "desglose": {"gravado": n["gravado"] or 0, "iva": n["iva"] or 0, "exento": n["exento"] or 0},
             "periodo": f"{factprof._dma(i['periodo_desde'])} al {factprof._dma(i['periodo_hasta'])}", "recibidos": rec,
             "cerrada": n["estado"] == "Finalizada", "vencido": (n["token_vence"] or "") < ahora_txt()}
 

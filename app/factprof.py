@@ -3,6 +3,7 @@
 De cada factura global del Colegio se guarda la composición por profesional. A cada profesional se le solicita su factura
 por mail; la responde con el comprobante adjunto (o lo sube el analista) y recién ahí se presenta a la obra social.
 Estados de cada fila: Pendiente → Solicitada → Confeccionada → Completada. Cada paso queda en la trazabilidad."""
+import html
 import hashlib
 import io
 import json
@@ -23,6 +24,7 @@ AVANCE = {"Pendiente": 0, "Solicitada": 33, "Confeccionada": 66, "Completada": 1
 FCE, FVE = "Factura de crédito electrónica (FCE)", "Factura electrónica"
 TOPE_FCE_INICIAL = "5549862"
 ENLACE_DIAS, PLAZO_HABILES = 30, 2
+ENLACE_PRES_DIAS = 60        # vigencia del enlace con los comprobantes que recibe la obra social
 MAX_COMP = 5 * 1024 * 1024
 ZIP_MAX = 15 * 1024 * 1024
 FIRMAS = {"pdf": (b"%PDF-",), "png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",)}
@@ -75,6 +77,10 @@ def preparar():
         tiene = {r[1] for r in c.execute("PRAGMA table_info(fp_archivos)")}
         if "detalle" not in {r[1] for r in c.execute("PRAGMA table_info(fp_items)")}:      # SEROS: la fila tal como está en la extranet
             c.execute("ALTER TABLE fp_items ADD COLUMN detalle TEXT")
+        tp = {r[1] for r in c.execute("PRAGMA table_info(fp_presentaciones)")}
+        for col in ("token_hash", "token_vence"):            # enlace de descarga para la obra social
+            if col not in tp:
+                c.execute(f"ALTER TABLE fp_presentaciones ADD COLUMN {col} TEXT")
         for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura", "letra"):       # datos del comprobante
             if col not in tiene:
                 c.execute(f"ALTER TABLE fp_archivos ADD COLUMN {col} TEXT")
@@ -521,11 +527,10 @@ def _texto_solicitud(f, i, sec, tipo):
                 + f"Período desde {_dma(f['periodo_desde'])} hasta {_dma(f['periodo_hasta'])}")
     p = [f"Estimado/a Dr./Dra. {i['profesional']}:",
          "Solicitamos tenga a bien emitir el siguiente comprobante electrónico desde ARCA:",
-         f"Tipo de comprobante: {tipo}",
-         f"Datos del destinatario\nCUIT: {sec['cuit']}\nCondición fiscal: {sec['cond_fiscal']}\nRazón social: {os_n}",
-         (f"Datos del importe por facturar\nTotal factura: {_pesos(i['total'])}" if seros else
-          f"Datos del importe por facturar\nNeto gravado: {_pesos(i['gravado'])}\nIVA (10,5%): {_pesos(i['iva'])}\nExento: {_pesos(i['exento'])}\nTotal factura: {_pesos(i['total'])}"),
-         f"Concepto a facturar: {concepto}"]
+         ("t", "Tipo de comprobante", tipo),
+         ("b", "Datos del destinatario", f"CUIT: {sec['cuit']}\nCondición fiscal: {sec['cond_fiscal']}\nRazón social: {os_n}"),
+         ("tabla", "Datos del importe por facturar", [("Total factura", _pesos(i["total"]))] if seros else _tabla_importes(i, "Total factura")),
+         ("t", "Concepto a facturar", concepto)]
     if tipo == FCE:
         p.append("Al ser una factura de crédito electrónica, debe colocar el CBU del emisor y elegir la opción de circulación abierta.")
     p.append(f"A partir de esta solicitud cuenta con {PLAZO_HABILES} (dos) días hábiles como máximo para el envío. "
@@ -588,14 +593,53 @@ def solicitar(ids, tipo, usuario, url_base):
     for iid, mail, f, i, sec, tipo_i, token in envios:
         asunto, parrafos = _texto_solicitud(f, i, sec, tipo_i)
         enlace = f"{url_base.rstrip('/')}/factura/{token}"
-        atencion.enviar_mail([mail], asunto, "\n\n".join(parrafos + ["Responder y adjuntar factura: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]),
+        atencion.enviar_mail([mail], asunto, "\n\n".join([_plano(x) for x in parrafos] + ["Responder y adjuntar factura: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]),
                              f"{f['numero']} · {i['matricula']}", al_terminar=lambda estado, _i=iid: _mail_estado(_i, estado),
                              html_cuerpo=_html(parrafos, ("Responder y adjuntar factura", enlace)), cuenta="FP")
     return {"solicitadas": len(hechas), "sin_mail": sin_mail}
 
 
+def _plano(p):
+    """Versión de texto de un párrafo del mail. Los párrafos con formato son tuplas: ("t", título, valor), ("b", título, líneas) y ("tabla", título, filas)."""
+    if isinstance(p, str):
+        return p
+    if p[0] == "t":
+        return f"{p[1]}: {p[2]}"
+    if p[0] == "b":
+        return f"{p[1]}\n{p[2]}"
+    return p[1] + "\n" + "\n".join(f"{r}: {v}" for r, v in p[2])
+
+
+def _tabla_importes(i, total="Total"):
+    """Filas de «Datos del importe»: neto gravado, IVA, exento y total. Los ceros se muestran."""
+    return [("Neto gravado", _pesos(i.get("gravado") or 0)), ("IVA", _pesos(i.get("iva") or 0)), ("Exento", _pesos(i.get("exento") or 0)), (total, _pesos(i.get("total") or 0))]
+
+
 def _html(parrafos, boton=None):
-    return atencion._html(parrafos, boton).replace("Atención al socio · Colegio", "Facturación · Colegio")
+    """Cuerpo HTML de los mails de Facturación: títulos en negrita e importes en una tabla sin recuadros. Todo el texto se escapa acá."""
+    e = lambda x: html.escape(str(x)).replace("\n", "<br>")
+    partes = []
+    for p in parrafos:
+        if not p:
+            continue
+        if isinstance(p, str):
+            partes.append(f'<p style="margin:0 0 14px">{e(p)}</p>')
+        elif p[0] == "t":
+            partes.append(f'<p style="margin:0 0 14px"><b>{e(p[1])}:</b> {e(p[2])}</p>')
+        elif p[0] == "b":
+            partes.append(f'<p style="margin:0 0 14px"><b>{e(p[1])}</b><br>{e(p[2])}</p>')
+        else:
+            filas = ""
+            for n, (r, v) in enumerate(p[2]):
+                ult = n == len(p[2]) - 1 and len(p[2]) > 1
+                est = "padding:6px 0;border-top:%s;%s" % ("2px solid #98a2b3" if ult else "1px solid #e4e7ec" if n else "0", "font-weight:bold;" if ult or len(p[2]) == 1 else "")
+                filas += f'<tr><td style="{est}">{e(r)}</td><td align="right" style="{est}padding-left:28px;white-space:nowrap">{e(v)}</td></tr>'
+            partes.append(f'<p style="margin:0 0 6px"><b>{e(p[1])}</b></p><table cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin:0 0 16px;min-width:300px;font-size:14px">{filas}</table>')
+    if boton:
+        partes.append(f'<p style="margin:6px 0 18px"><a href="{html.escape(boton[1], quote=True)}" style="display:inline-block;background:#2f4a6d;color:#ffffff;'
+                      f'text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:6px">{html.escape(boton[0])}</a></p>')
+    return ('<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2733;max-width:560px">'
+            + "".join(partes) + '<p style="margin:18px 0 0;color:#667085">Facturación · Colegio Médico del Sur del Chubut</p></div>')
 
 
 # ───────────────────────── comprobantes ─────────────────────────
@@ -683,6 +727,7 @@ def respuesta_info(token):
         f = c.execute("SELECT numero, seccion, periodo_desde, periodo_hasta FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
         n = c.execute("SELECT COUNT(*) FROM fp_archivos WHERE item_id=?", (i["id"],)).fetchone()[0]
     return {"profesional": i["profesional"], "os": SECCIONES[f["seccion"]]["nombre"], "factura": f["numero"], "tipo": i["tipo_comp"], "total": i["total"],
+            "desglose": None if f["seccion"] == "SEROS" else {"gravado": i["gravado"] or 0, "iva": i["iva"] or 0, "exento": i["exento"] or 0},
             "periodo": f"{_dma(f['periodo_desde'])} al {_dma(f['periodo_hasta'])}", "recibidos": n,
             "cerrada": i["estado"] == "Completada", "vencido": (i["token_vence"] or "") < ahora_txt()}
 
@@ -782,8 +827,8 @@ def _pres_estado(pid, estado):
         c.execute("UPDATE fp_presentaciones SET mail_estado=? WHERE id=?", (estado, pid))
 
 
-def presentar_mail(ids, destinos, usuario):
-    """SWISS, OSDE y SEROS: arma el ZIP con los comprobantes tildados, lo envía a los mails elegidos y completa las filas."""
+def presentar_mail(ids, destinos, usuario, url_base=""):
+    """SWISS, OSDE y SEROS: envía a los mails elegidos un enlace con los comprobantes tildados, para descargarlos uno a uno, y completa las filas."""
     if not atencion.mail_configurado("FP"):
         raise ValueError("El envío de mails no está configurado: no se puede enviar la presentación.")
     cfg = config()
@@ -795,21 +840,31 @@ def presentar_mail(ids, destinos, usuario):
             raise ValueError("Elegí al menos un mail de destino.")
         if any(m not in permitidos for m in destinos):
             raise ValueError("Solo se puede enviar a los mails cargados en Configuración para esa obra social.")
-        contenido = _zip(c, items)
-        if len(contenido) > ZIP_MAX:
-            raise ValueError(f"El ZIP pesa {len(contenido) / 1048576:.1f} MB y supera los 15 MB que admite el mail: enviá menos comprobantes por vez.")
+        for i in items:
+            if not c.execute("SELECT 1 FROM fp_archivos WHERE item_id=?", (i["id"],)).fetchone():
+                raise ValueError(f"{i['profesional']}: no tiene el comprobante adjunto.")
         codigo, total = _codigo(c), round(sum(i["total"] for i in items), 2)
-        pid = c.execute("INSERT INTO fp_presentaciones(codigo, seccion, fecha, usuario, destino, cantidad, total, mail_estado) VALUES (?,?,?,?,?,?,?,'enviando')",
-                        (codigo, seccion, ahora_txt(), usuario, ", ".join(destinos), len(items), total)).lastrowid
+        token = secrets.token_urlsafe(24)
+        vence = (datetime.now() + timedelta(days=ENLACE_PRES_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+        pid = c.execute("INSERT INTO fp_presentaciones(codigo, seccion, fecha, usuario, destino, cantidad, total, mail_estado, token_hash, token_vence) VALUES (?,?,?,?,?,?,?,'enviando',?,?)",
+                        (codigo, seccion, ahora_txt(), usuario, ", ".join(destinos), len(items), total, hashlib.sha256(token.encode()).hexdigest(), vence)).lastrowid
+        per = c.execute(f"SELECT MIN(periodo_desde) d, MAX(periodo_hasta) h FROM fp_facturas WHERE id IN ({','.join('?' * len(items))})", [i["factura_id"] for i in items]).fetchone()
         for i in items:
             c.execute("UPDATE fp_items SET estado='Completada', completada=?, presentacion_id=?, token_hash=NULL WHERE id=?", (ahora_txt(), pid, i["id"]))
             _evento(c, i["id"], usuario, "Completada", f"Presentación {codigo} enviada por mail a {', '.join(destinos)}")
         facturas = sorted({i["numero"] for i in items})
     nombre = SECCIONES[seccion]["nombre"]
-    parrafos = ["Estimados:", f"Adjuntamos {len(items)} comprobante(s) de profesionales del Colegio Médico del Sur del Chubut correspondientes a {nombre}, "
-                              f"factura(s) {', '.join(facturas)}, por un total de {_pesos(total)}.", f"Código de presentación: {codigo}"]
-    atencion.enviar_mail(destinos, f"Presentación de comprobantes {codigo} · {nombre}", "\n\n".join(parrafos + ["Facturación · Colegio Médico del Sur del Chubut"]), codigo,
-                         al_terminar=lambda estado: _pres_estado(pid, estado), html_cuerpo=_html(parrafos), adjuntos=[(f"{codigo}_{seccion}.zip", contenido)], cuenta="FP")
+    periodo = f"{_dma(per['d'])} al {_dma(per['h'])}" if per and per["d"] and per["h"] else ""
+    enlace = f"{url_base.rstrip('/')}/presentacion/{token}"
+    parrafos = ["Estimados:", f"Presentamos {len(items)} comprobante(s) de profesionales del Colegio Médico del Sur del Chubut correspondientes a {nombre}, "
+                              f"factura(s) {', '.join(facturas)}, por un total de {_pesos(total)}."]
+    if periodo:
+        parrafos.append(f"Período: {periodo}")
+    parrafos += [f"Código de presentación: {codigo}",
+                 f"Con el botón «Ver y descargar comprobantes» se abre la lista con cada comprobante en PDF para descargarlo. El enlace está disponible por {ENLACE_PRES_DIAS} días."]
+    atencion.enviar_mail(destinos, f"Presentación de comprobantes {codigo} · {nombre}" + (f" · Período {periodo}" if periodo else ""),
+                         "\n\n".join(parrafos + ["Ver y descargar comprobantes: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]), codigo,
+                         al_terminar=lambda estado: _pres_estado(pid, estado), html_cuerpo=_html(parrafos, ("Ver y descargar comprobantes", enlace)), cuenta="FP")
     return {"codigo": codigo, "cantidad": len(items), "destinos": destinos, "seccion": seccion}
 
 
@@ -829,8 +884,72 @@ def presentar_lote(ids, lote, usuario):
     return {"codigo": codigo, "cantidad": len(items), "lote": lote, "seccion": seccion}
 
 
+def _comp_txt(a):
+    """«Factura A 0003-00000848», con lo que se sepa del comprobante."""
+    if not a or not a.get("nro_comp"):
+        return ""
+    tipo = "FCE" if "crédito" in (a.get("tipo") or "").lower() and "factura" in (a.get("tipo") or "").lower() else ("NC" if "nota de crédito" in (a.get("tipo") or "").lower() else "Factura")
+    return f"{tipo} {a.get('letra') or ''} {a.get('pto_venta') or ''}-{a['nro_comp']}".replace("  ", " ")
+
+
 def listar_presentaciones():
-    return db.q("SELECT * FROM fp_presentaciones ORDER BY id DESC LIMIT 500")
+    """Cada presentación con la(s) factura(s) de origen de la obra social y el comprobante de cada profesional."""
+    pres = db.q("SELECT id, codigo, seccion, fecha, usuario, destino, cantidad, total, lote, mail_estado, token_vence FROM fp_presentaciones ORDER BY id DESC LIMIT 500")
+    por = {}
+    for i in db.q("SELECT i.id, i.presentacion_id, i.profesional, i.matricula, i.total, f.numero FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id "
+                  "WHERE i.presentacion_id IS NOT NULL ORDER BY f.numero, i.profesional"):
+        por.setdefault(i["presentacion_id"], []).append(i)
+    ult = {}
+    for a in db.q("SELECT a.item_id, a.tipo, a.letra, a.pto_venta, a.nro_comp FROM fp_archivos a JOIN fp_items i ON i.id=a.item_id WHERE i.presentacion_id IS NOT NULL ORDER BY a.id"):
+        ult[a["item_id"]] = a            # el último archivo de cada fila es el vigente
+    for p in pres:
+        its = por.get(p["id"], [])
+        p["facturas"] = sorted({i["numero"] for i in its})
+        p["comprobantes"] = [{"profesional": i["profesional"], "matricula": i["matricula"], "total": i["total"], "factura": i["numero"], "comprobante": _comp_txt(ult.get(i["id"]))} for i in its]
+        p["enlace_vigente"] = bool(p.pop("token_vence") or "") and not p["lote"]
+    return pres
+
+
+# ───────────────────────── enlace de descarga para la obra social ─────────────────────────
+
+def _pres_por_token(c, token):
+    if not re.match(r"^[A-Za-z0-9_-]{24,48}$", str(token or "")):
+        return None
+    p = c.execute("SELECT * FROM fp_presentaciones WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+    return p if p and (p["token_vence"] or "") >= ahora_txt() else None
+
+
+def presentacion_publica(token):
+    """Lo que ve la obra social con el enlace del mail: solo los comprobantes de esa presentación."""
+    with db.tx() as c:
+        p = _pres_por_token(c, token)
+        if not p:
+            return None
+        its = c.execute("SELECT i.id, i.profesional, i.matricula, i.total, f.numero, f.periodo_desde, f.periodo_hasta FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id "
+                        "WHERE i.presentacion_id=? ORDER BY f.numero, i.profesional", (p["id"],)).fetchall()
+        filas = []
+        for i in its:
+            arch = c.execute("SELECT id, nombre, bytes, tipo, letra, pto_venta, nro_comp FROM fp_archivos WHERE item_id=? ORDER BY id", (i["id"],)).fetchall()
+            filas.append({"profesional": i["profesional"], "matricula": i["matricula"], "total": i["total"], "factura": i["numero"],
+                          "comprobante": _comp_txt(dict(arch[-1])) if arch else "", "archivos": [{"id": a["id"], "nombre": a["nombre"], "bytes": a["bytes"]} for a in arch]})
+    d, h = min((i["periodo_desde"] or "" for i in its), default=""), max((i["periodo_hasta"] or "" for i in its), default="")
+    return {"codigo": p["codigo"], "os": SECCIONES[p["seccion"]]["nombre"], "fecha": p["fecha"], "total": p["total"], "cantidad": len(filas),
+            "periodo": f"{_dma(d)} al {_dma(h)}" if d and h else "", "facturas": sorted({f["factura"] for f in filas}), "filas": filas, "vence": p["token_vence"]}
+
+
+def presentacion_archivo(token, aid):
+    """Un comprobante de la presentación. Solo entrega archivos que pertenecen a esa presentación."""
+    with db.tx() as c:
+        p = _pres_por_token(c, token)
+        if not p:
+            return None
+        a = c.execute("SELECT a.archivo, a.nombre, a.pto_venta, a.nro_comp, i.matricula FROM fp_archivos a JOIN fp_items i ON i.id=a.item_id WHERE a.id=? AND i.presentacion_id=?", (aid, p["id"])).fetchone()
+    if not a:
+        return None
+    ruta = os.path.join(DIR, os.path.basename(a["archivo"]))
+    ext = a["archivo"].rsplit(".", 1)[-1].lower()
+    nombre = re.sub(r"[^A-Za-z0-9_.-]", "", f"{p['codigo']}_{a['matricula'] or 's-m'}" + (f"_{a['pto_venta']}-{a['nro_comp']}" if a["nro_comp"] else f"_{aid}")) + "." + ext      # cada PDF con un nombre que lo identifica
+    return (ruta, nombre, p["codigo"], a["matricula"]) if os.path.isfile(ruta) else None
 
 
 def resumen():

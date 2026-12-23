@@ -18,6 +18,7 @@
   caja.innerHTML = `<h1>Enviar ${que}</h1>
     <p class="persona">${esc(info.profesional)} · ${esc(info.os)} · Factura CMSC ${esc(info.factura)}</p>
     <p>Comprobante solicitado: <b>${esc(info.tipo)}</b> por <b>${pesos(info.total)}</b>, período ${esc(info.periodo)}.</p>
+    ${info.desglose ? `<table class="importes"><tbody><tr><td>Neto gravado</td><td>${pesos(info.desglose.gravado)}</td></tr><tr><td>IVA</td><td>${pesos(info.desglose.iva)}</td></tr><tr><td>Exento</td><td>${pesos(info.desglose.exento)}</td></tr><tr class="tot"><td>Total</td><td>${pesos(info.total)}</td></tr></tbody></table>` : ""}
     ${info.recibidos ? `<p class="suave">Ya recibimos ${info.recibidos} ${info.recibidos === 1 ? "archivo" : "archivos"}. Podés enviar otro si hace falta corregirlo.</p>` : ""}
     <form id="f"><p><label for="a">${Que} emitida en ARCA (obligatoria · PDF, PNG o JPG · hasta 5 MB)</label><input id="a" type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg" required></p>
       <p id="err" class="error" role="alert"></p><button class="btn">Enviar ${que}</button></form>`;
