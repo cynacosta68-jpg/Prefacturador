@@ -233,8 +233,6 @@ def reclamar(nid, destinos, usuario):
         if n["corresponde"] != "no" or n["estado"] not in ("Analizado", "Reclamado"):
             raise ValueError("Se reclama cuando la partida está analizada y el débito no corresponde.")
         arch = c.execute("SELECT clase, archivo, nombre FROM fp_nc_archivos WHERE nc_id=? AND clase IN ('debito','documentacion') ORDER BY id", (nid,)).fetchall()
-        if not any(a["clase"] == "documentacion" for a in arch):
-            raise ValueError("Adjuntá la documentación que respalda el reclamo: es obligatoria.")
         i = c.execute("SELECT i.profesional, i.matricula, i.total, f.numero, f.periodo_desde, f.periodo_hasta FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE i.id=?",
                       (n["item_id"],)).fetchone()
         adjuntos, peso = [], 0
@@ -248,13 +246,13 @@ def reclamar(nid, destinos, usuario):
         otra = n["estado"] == "Reclamado"
         c.execute("UPDATE fp_nc SET estado='Reclamado', reclamado=?, reclamo_destino=?, reclamo_mail='enviando' WHERE id=?", (ahora_txt(), ", ".join(destinos), nid))
         c.execute("INSERT INTO fp_config(clave, valor) VALUES ('nc.reclamo_mails', ?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", (", ".join(destinos),))
-        _evento(c, nid, usuario, "Reclamo reenviado" if otra else "Reclamado", f"Mail a {', '.join(destinos)} con {len(adjuntos)} adjunto(s)")
+        _evento(c, nid, usuario, "Reclamo reenviado" if otra else "Reclamado", f"Mail a {', '.join(destinos)} " + (f"con {len(adjuntos)} adjunto(s)" if adjuntos else "sin adjuntos"))
         n, i = dict(n), dict(i)
     parrafos = ["Estimados:",
                 f"Reclamamos el débito de {factprof._pesos(n['importe'])} aplicado a {i['profesional']} (matrícula {i['matricula']}) en la factura {i['numero']} "
                 f"del Colegio Médico del Sur del Chubut, período {factprof._dma(i['periodo_desde'])} al {factprof._dma(i['periodo_hasta'])}.",
                 f"Motivo informado del débito: {n['motivo_debito']}", f"Motivo por el que no corresponde: {n['motivo_no']}",
-                "Adjuntamos la documentación de respaldo y solicitamos la revisión del débito."]
+                ("Adjuntamos la documentación de respaldo y solicitamos la revisión del débito." if adjuntos else "Solicitamos la revisión del débito.")]
     atencion.enviar_mail(destinos, f"Reclamo de débito · MEDIFE · Factura CMSC {i['numero']} · {i['profesional']}",
                          "\n\n".join(parrafos + ["Facturación · Colegio Médico del Sur del Chubut"]), f"NC {i['numero']} · {i['matricula']}",
                          al_terminar=lambda estado: _reclamo_estado(nid, estado), html_cuerpo=factprof._html(parrafos), adjuntos=adjuntos, cuenta="FP")

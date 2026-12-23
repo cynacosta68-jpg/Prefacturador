@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
-from . import factprof_nc
+from . import comprobante_pdf, factprof_nc
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -162,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 41"
+VERSION = "23/12/2026 · 43"
 
 
 @app.get("/api/health")
@@ -2186,19 +2186,28 @@ async def _un_comprobante(request: Request):
         raise HTTPException(411, "Falta el tamaño del envío.") from None
     if largo > factprof.MAX_COMP + 1024 * 1024:
         raise HTTPException(413, "El archivo supera los 5 MB.")
-    form = await request.form(max_files=2, max_fields=4)
+    form = await request.form(max_files=2, max_fields=8)
     a = form.get("archivo")
     if not hasattr(a, "filename") or not a.filename:
         raise ValueError("Adjuntá la factura: es obligatoria.")
+    request.state.campos = {k: str(v)[:80] for k, v in form.items() if isinstance(v, str)}
     return a.filename, await a.read(factprof.MAX_COMP + 1)
 
 
 @app.post("/api/factprof/items/{iid}/comprobante")
 async def fp_comprobante(iid: int, request: Request, u=Auth):
     nombre, contenido = await _un_comprobante(request)
-    r = factprof.adjuntar_analista(iid, nombre, contenido, u["usuario"])
+    r = factprof.adjuntar_analista(iid, nombre, contenido, u["usuario"], request.state.campos)
     A(u, "factprof.comprobante.cargar", None, "item", f"{r['numero']} · {r['matricula']}", archivo=r["archivo"])
     return r
+
+
+@app.post("/api/factprof/comprobante/leer")
+async def fp_comprobante_leer(request: Request, u=Auth):
+    """Lee los datos del archivo elegido para proponerlos en el formulario. No guarda nada."""
+    nombre, contenido = await _un_comprobante(request)
+    ext, _ = factprof._validar(nombre, contenido)
+    return comprobante_pdf.leer(contenido, ext)
 
 
 @app.get("/api/factprof/archivos/{aid}")

@@ -190,16 +190,33 @@ function fpFormSolicitar(items, f, sec, tope) {
 }
 
 function fpFormAdjuntar(i) {
+  const FCE = "Factura de crédito electrónica (FCE)", FVE = "Factura electrónica", tipo = i.tipo_comp || i.tipo_auto || FVE;
   modal(`<h3>Adjuntar factura · ${esc(i.profesional)}</h3>
     <p class="suave">Para cuando la factura llega por otra vía (mail externo, en mano). La fila pasa a Confeccionada. PDF, PNG o JPG de hasta 5 MB.</p>
-    <form id="fAdj" novalidate><label>Comprobante<input type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg" required></label>${AS_PIE("Adjuntar")}</form>`);
-  $("#fAdj").onsubmit = async e => {
-    e.preventDefault(); const a = e.target.archivo.files[0];
-    if (!a) return void ($("#asErr").textContent = "Elegí el archivo de la factura.");
-    if (!/\.(pdf|png|jpe?g)$/i.test(a.name)) return void ($("#asErr").textContent = "El comprobante debe ser un archivo PDF, PNG o JPG.");
-    if (a.size > 5 * 1024 * 1024) return void ($("#asErr").textContent = "El archivo supera los 5 MB.");
-    const fd = new FormData(); fd.append("archivo", a);
-    try { await api(`/api/factprof/items/${i.id}/comprobante`, { method: "POST", body: fd }); cerrarModal(); toast("Factura adjuntada: la fila quedó Confeccionada"); asRecargar(); } catch (err) { $("#asErr").textContent = err.message; }
+    <form id="fAdj" novalidate><label>Comprobante<input type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg" required></label>
+      <p class="suave" id="adjLeido">Al elegir un PDF se leen sus datos; revisalos antes de adjuntar. Todos son obligatorios.</p>
+      <div class="rejilla"><label>Punto de venta (4 dígitos)<input name="pto_venta" inputmode="numeric" maxlength="5" placeholder="0003" required></label>
+        <label>N.º de comprobante (8 dígitos)<input name="nro_comp" inputmode="numeric" maxlength="8" placeholder="00000848" required></label>
+        <label>Letra<select name="letra" required><option value="">Elegir…</option>${["A", "B", "C", "M"].map(l => `<option>${l}</option>`).join("")}</select></label>
+        <label>Tipo de comprobante<select name="tipo" required>${[FVE, FCE].map(t => `<option ${t === tipo ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label></div>
+      ${AS_PIE("Adjuntar")}</form>`);
+  const f = $("#fAdj"), malo = a => !a ? "Elegí el archivo de la factura." : !/\.(pdf|png|jpe?g)$/i.test(a.name) ? "El comprobante debe ser un archivo PDF, PNG o JPG." : a.size > 5 * 1024 * 1024 ? "El archivo supera los 5 MB." : "";
+  f.archivo.onchange = async () => {
+    const a = f.archivo.files[0]; $("#asErr").textContent = malo(a); if (malo(a)) return;
+    $("#adjLeido").textContent = "Leyendo los datos del comprobante…";
+    try {
+      const fd = new FormData(); fd.append("archivo", a); const r = await api("/api/factprof/comprobante/leer", { method: "POST", body: fd });
+      if (r.pto_venta) f.pto_venta.value = r.pto_venta; if (r.nro_comp) f.nro_comp.value = r.nro_comp; if (r.letra) f.letra.value = r.letra;
+      if (/cr[eé]dito electr/i.test(r.tipo || "")) f.tipo.value = FCE; else if (/^factura/i.test(r.tipo || "")) f.tipo.value = FVE;
+      $("#adjLeido").textContent = r.nro_comp ? `Datos leídos del PDF${r.concepto ? " · " + r.concepto : ""}. Revisalos antes de adjuntar.` : `${r.motivo || "No se pudieron leer los datos."} Completalos a mano.`;
+    } catch (e) { $("#adjLeido").textContent = "No se pudieron leer los datos: completalos a mano."; }
+  };
+  f.onsubmit = async e => {
+    e.preventDefault(); const a = f.archivo.files[0], pv = f.pto_venta.value.replace(/\D/g, ""), nro = f.nro_comp.value.replace(/\D/g, "");
+    const err = malo(a) || (!pv || +pv === 0 || pv.length > 5 ? "Completá el punto de venta (cuatro dígitos)." : !nro || +nro === 0 ? "Completá el número de comprobante (ocho dígitos)." : !f.letra.value ? "Elegí la letra del comprobante." : "");
+    if (err) return void ($("#asErr").textContent = err);
+    const fd = new FormData(f);
+    try { await api(`/api/factprof/items/${i.id}/comprobante`, { method: "POST", body: fd }); cerrarModal(); toast("Factura adjuntada: la fila quedó Confeccionada"); asRecargar(); } catch (x) { $("#asErr").textContent = x.message; }
   };
 }
 
@@ -236,8 +253,8 @@ async function fpTraza(id) {
     <dl class="detalleFila">${dato("Matrícula", i.matricula)}${dato(i.seccion === "SEROS" ? "Relevamiento" : "Factura global", i.numero)}${dato("Total a cobrar", pesos(i.total))}${dato("Comprobante pedido", i.tipo_comp)}
       ${dato("Mail de la solicitud", i.mail)}${dato("Solicitada", asFecha(i.solicitada) + (i.solicitudes > 1 ? ` · ${i.solicitudes} veces` : ""))}${dato("Confeccionada", asFecha(i.confeccionada) + (i.origen_comp ? (i.origen_comp === "mail" ? " · por el profesional" : " · por el analista") : ""))}${dato("Completada", asFecha(i.completada) + (i.lote ? " · lote " + i.lote : ""))}</dl>
     <h3>Comprobantes</h3>${d.archivos.length ? `<ul class="fpArch">${d.archivos.map(a => `<li><a href="/api/factprof/archivos/${a.id}" download>${ICO_CLIP}${esc(a.nombre)}</a> <span class="suave">${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviado por el profesional" : "cargado por el analista"}</span>
-      <dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${dato("Concepto", a.concepto)}</dl>
-      <span class="suave">${a.lectura === "leido" ? "Datos leídos del PDF." : a.lectura === "manual" ? "Datos cargados a mano." : "No se pudieron leer los datos (imagen o PDF escaneado): cargalos a mano."}</span>
+      <dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Letra", a.letra)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${dato("Concepto", a.concepto)}</dl>
+      <span class="suave">${a.lectura === "confirmado" ? "Datos confirmados por el analista al adjuntar." : a.lectura === "leido" ? "Datos leídos del PDF." : a.lectura === "manual" ? "Datos cargados a mano." : "No se pudieron leer los datos (imagen o PDF escaneado): cargalos a mano."}</span>
       <button class="btn mini" data-compd="${a.id}">${a.lectura === "sin_leer" ? "Cargar datos" : "Corregir datos"}</button></li>`).join("")}</ul>` : `<p class="suave">Todavía no hay comprobantes.</p>`}
     <h3>Trazabilidad</h3><ul class="asLista">${d.eventos.map(e => `<li><span>${asFecha(e.fecha)} · ${esc(e.usuario)}</span><p><b>${esc(e.tipo)}</b>${e.detalle ? " · " + esc(e.detalle) : ""}</p></li>`).join("")}</ul>
     <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
@@ -247,6 +264,7 @@ async function fpTraza(id) {
 function fpDatosComp(itemId, a) {
   modal(`<h3>Datos del comprobante · ${esc(a.nombre)}</h3>
     <form id="fCompD" novalidate><div class="rejilla"><label>Tipo<input name="tipo" maxlength="60" value="${esc(a.tipo || "")}" placeholder="Factura A"></label>
+      <label>Letra<select name="letra"><option value="">—</option>${["A", "B", "C", "M"].map(l => `<option ${a.letra === l ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label>Punto de venta<input name="pto_venta" inputmode="numeric" maxlength="5" value="${esc(a.pto_venta || "")}"></label>
       <label>N.º de comprobante<input name="nro_comp" inputmode="numeric" maxlength="8" value="${esc(a.nro_comp || "")}"></label>
       </div><label>Concepto<textarea name="concepto" maxlength="300" rows="3">${esc(a.concepto || "")}</textarea></label>
@@ -349,7 +367,7 @@ async function ncGestion(id) {
   const acc = [];
   if (e === "Solicitado") acc.push(`<button class="btn peligro" id="ncQuitar">Quitar del análisis</button>`);
   if ((e === "Analizado" && n.corresponde === "no") || e === "Reclamado") acc.push(`<div class="ncPaso"><h3>Reclamo a MEDIFE</h3>
-      <p class="suave">Se envía un mail con la solicitud de débito y la documentación adjuntas. La documentación es obligatoria.${n.reclamado ? ` Último envío: ${asFecha(n.reclamado)} a ${esc(n.reclamo_destino || "")}.` : ""}</p>
+      <p class="suave">Se envía un mail a MEDIFE con el motivo del reclamo. Si adjuntaste la solicitud de débito o documentación, van en el mail; los adjuntos son opcionales.${n.reclamado ? ` Último envío: ${asFecha(n.reclamado)} a ${esc(n.reclamo_destino || "")}.` : ""}</p>
       <label>Mails de MEDIFE para el reclamo (separados por coma)<input id="ncDest" value="${esc(n.reclamo_destino || d.reclamo_mails)}" maxlength="400"></label>
       <div class="barra"><button class="btn primario" id="ncReclamar">${e === "Reclamado" ? "Reenviar reclamo" : "Reclamar"}</button>
       ${e === "Reclamado" ? `<button class="btn ok" data-ncres="aceptado">MEDIFE aceptó el reclamo</button><button class="btn" data-ncres="rechazado">MEDIFE lo rechazó</button>` : ""}</div></div>`);
@@ -375,7 +393,7 @@ async function ncGestion(id) {
         <span class="suave">${esc(d.clases[a.clase])} · ${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviada por el profesional" : "cargada por el analista"}</span>
         ${a.clase === "nc" ? `<dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${dato("Concepto", a.concepto)}</dl>` : ""}</li>`).join("")}</ul>` : `<p class="suave">Todavía no hay archivos.</p>`}
     ${e === "Finalizada" ? "" : `<form id="fNcF" novalidate><div class="rejilla"><label>Tipo de archivo<select name="clase">${clases.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
-        <label>Archivo (PDF, PNG o JPG · hasta 5 MB)<input type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg"></label></div><p id="ncErrF" class="error" role="alert"></p><div class="barra"><button class="btn">Adjuntar</button></div></form>`}
+        <label>Archivo (PDF, PNG o JPG · hasta 5 MB)<input type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg"></label></div><p class="suave">Elegí primero el tipo: el archivo se adjunta apenas lo seleccionás.</p><p id="ncErrF" class="error" role="alert"></p></form>`}
     ${acc.join("")}<p id="ncErr" class="error" role="alert"></p>
     <h3>Trazabilidad</h3><ul class="asLista">${d.eventos.map(v => `<li><span>${asFecha(v.fecha)} · ${esc(v.usuario)}</span><p><b>${esc(v.tipo)}</b>${v.detalle ? " · " + esc(v.detalle) : ""}</p></li>`).join("")}</ul>
     <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
@@ -387,16 +405,19 @@ async function ncGestion(id) {
     f.onsubmit = async ev => { ev.preventDefault();
       try { await api(`/api/factprof/nc/${id}/analisis`, { method: "PUT", json: Object.fromEntries(new FormData(f)) }); hecho("Análisis guardado"); } catch (x) { err(x.message, "#ncErrA"); } };
   }
-  if ($("#fNcF")) $("#fNcF").onsubmit = async ev => { ev.preventDefault(); const a = ev.target.archivo.files[0];
-    if (!a) return err("Elegí el archivo.", "#ncErrF");
-    if (!/\.(pdf|png|jpe?g)$/i.test(a.name)) return err("El archivo debe ser PDF, PNG o JPG.", "#ncErrF");
-    if (a.size > 5 * 1024 * 1024) return err("El archivo supera los 5 MB.", "#ncErrF");
+  // Sube el archivo elegido. Devuelve false si había uno y no se pudo subir.
+  const subir = async obligatorio => { const f = $("#fNcF"), a = f && f.archivo.files[0];
+    if (!a) { if (obligatorio) err("Elegí el archivo.", "#ncErrF"); return !obligatorio; }
+    if (!/\.(pdf|png|jpe?g)$/i.test(a.name)) return err("El archivo debe ser PDF, PNG o JPG.", "#ncErrF"), false;
+    if (a.size > 5 * 1024 * 1024) return err("El archivo supera los 5 MB.", "#ncErrF"), false;
     const fd = new FormData(); fd.append("archivo", a);
-    try { await api(`/api/factprof/nc/${id}/archivo?clase=${encodeURIComponent(ev.target.clase.value)}`, { method: "POST", body: fd }); hecho("Archivo adjuntado"); } catch (x) { err(x.message, "#ncErrF"); } };
+    try { await api(`/api/factprof/nc/${id}/archivo?clase=${encodeURIComponent(f.clase.value)}`, { method: "POST", body: fd }); f.archivo.value = ""; return true; } catch (x) { err(x.message, "#ncErrF"); return false; } };
+  if ($("#fNcF")) { $("#fNcF").onsubmit = async ev => { ev.preventDefault(); if (await subir(true)) hecho("Archivo adjuntado"); };
+    $("#fNcF").archivo.onchange = async () => { err("", "#ncErrF"); if ($("#fNcF").archivo.files[0] && await subir(true)) hecho("Archivo adjuntado"); }; }
   if ($("#ncQuitar")) $("#ncQuitar").onclick = async () => { try { await api("/api/factprof/nc/" + id, { method: "DELETE" }); hecho("Partida quitada del análisis", true); } catch (x) { err(x.message); } };
-  if ($("#ncReclamar")) $("#ncReclamar").onclick = async () => { try { await api(`/api/factprof/nc/${id}/reclamar`, { json: { destinos: $("#ncDest").value } }); hecho("Reclamo enviado a MEDIFE"); } catch (x) { err(x.message); } };
+  if ($("#ncReclamar")) $("#ncReclamar").onclick = async () => { if (!await subir(false)) return; try { await api(`/api/factprof/nc/${id}/reclamar`, { json: { destinos: $("#ncDest").value } }); hecho("Reclamo enviado a MEDIFE"); } catch (x) { err(x.message); } };
   $$("[data-ncres]").forEach(b => b.onclick = async () => { try { await api(`/api/factprof/nc/${id}/reclamo`, { json: { resultado: b.dataset.ncres } }); hecho(b.dataset.ncres === "aceptado" ? "Gestión finalizada" : "El débito queda firme: solicitá la NC"); } catch (x) { err(x.message); } });
-  if ($("#ncSolicitar")) $("#ncSolicitar").onclick = async () => { try { await api(`/api/factprof/nc/${id}/solicitar`, { json: { tipo: $("#ncTipo").value } }); hecho("Nota de crédito solicitada al profesional"); } catch (x) { err(x.message); } };
+  if ($("#ncSolicitar")) $("#ncSolicitar").onclick = async () => { if (!await subir(false)) return; try { await api(`/api/factprof/nc/${id}/solicitar`, { json: { tipo: $("#ncTipo").value } }); hecho("Nota de crédito solicitada al profesional"); } catch (x) { err(x.message); } };
   if ($("#ncEnviada")) $("#ncEnviada").onclick = async () => { try { await api(`/api/factprof/nc/${id}/enviada`, { json: {} }); hecho("Gestión finalizada"); } catch (x) { err(x.message); } };
 }
 

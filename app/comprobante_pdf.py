@@ -49,14 +49,17 @@ def _concepto(texto):
 
 def leer(contenido, ext):
     """→ {'estado': 'leido' | 'sin_leer', 'tipo', 'pto_venta', 'nro_comp', 'concepto'}."""
-    r = {"estado": "sin_leer", "tipo": "", "pto_venta": "", "nro_comp": "", "concepto": ""}
+    r = {"estado": "sin_leer", "tipo": "", "letra": "", "pto_venta": "", "nro_comp": "", "concepto": "", "motivo": ""}
     if ext != "pdf":
+        r["motivo"] = "Es una imagen: los datos no se pueden leer."
         return r
     try:
         texto = _texto(contenido)
     except Exception:
+        r["motivo"] = "No se pudo abrir el PDF para leerlo."
         return r
     if not texto.strip():
+        r["motivo"] = "El PDF no tiene texto (es un escaneo o una foto): los datos no se pueden leer."
         return r
     m = re.search(r"punto\s+de\s+venta:?\s*(\d{1,5})\s*comp\.?\s*nro\.?:?\s*(\d{1,8})\b", texto, re.I)
     if not m:                                # las etiquetas y los valores suelen salir en renglones distintos
@@ -65,7 +68,7 @@ def leer(contenido, ext):
     if not m:
         m = re.search(r"\b(\d{4,5})\s*-\s*(\d{8})\b", texto)
     if m:
-        r["pto_venta"], r["nro_comp"] = m.group(1).zfill(5), m.group(2).zfill(8)
+        r["pto_venta"], r["nro_comp"] = str(int(m.group(1))).zfill(4), m.group(2).zfill(8)
     c = re.search(r"c[oó]d\.?\s*:?\s*0*(\d{1,3})\b", texto, re.I)
     if c and c.group(1) in TIPOS:
         r["tipo"] = TIPOS[c.group(1)]
@@ -73,7 +76,12 @@ def leer(contenido, ext):
         t = re.search(r"\b(nota\s+de\s+cr[eé]dito|nota\s+de\s+d[eé]bito|factura(\s+de\s+cr[eé]dito)?|recibo)\b[^\n]{0,60}?\b([ABCM])\b", texto, re.I)
         if t:
             r["tipo"] = f"{t.group(1).capitalize()} {t.group(3)}"
+    lt = re.search(r"\b([ABCM])\s*\n?\s*c[oó]d\.?\s*:?\s*\d{1,3}\b", texto) or re.search(r"\b([ABCM])$", r["tipo"])
+    if lt:
+        r["letra"] = lt.group(1)
     r["concepto"] = _concepto(texto)
+    if not (r["nro_comp"] or r["concepto"]):
+        r["motivo"] = "No encontré el punto de venta ni el número en el texto del PDF."
     if r["nro_comp"] or r["concepto"]:
         r["estado"] = "leido"
     return r

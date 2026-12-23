@@ -75,7 +75,7 @@ def preparar():
         tiene = {r[1] for r in c.execute("PRAGMA table_info(fp_archivos)")}
         if "detalle" not in {r[1] for r in c.execute("PRAGMA table_info(fp_items)")}:      # SEROS: la fila tal como está en la extranet
             c.execute("ALTER TABLE fp_items ADD COLUMN detalle TEXT")
-        for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura"):       # datos leídos del comprobante
+        for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura", "letra"):       # datos del comprobante
             if col not in tiene:
                 c.execute(f"ALTER TABLE fp_archivos ADD COLUMN {col} TEXT")
 
@@ -477,22 +477,22 @@ def trazabilidad(item_id):
         i.pop(k, None)
     _leer_pendientes(item_id)
     return {"item": i, "eventos": db.q("SELECT fecha, usuario, tipo, detalle FROM fp_eventos WHERE item_id=? ORDER BY id", (item_id,)),
-            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
+            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen, tipo, letra, pto_venta, nro_comp, concepto, lectura FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
 
 
 def _leer_pendientes(item_id):
     """Los comprobantes cargados antes de que existiera la lectura automática se leen la primera vez que se abren."""
     from . import comprobante_pdf
     for a in db.q("SELECT id, archivo FROM fp_archivos WHERE item_id=? AND lectura IS NULL", (item_id,)):
-        d = {"estado": "sin_leer", "tipo": "", "pto_venta": "", "nro_comp": "", "concepto": ""}
+        d = {"estado": "sin_leer", "tipo": "", "letra": "", "pto_venta": "", "nro_comp": "", "concepto": ""}
         try:
             with open(os.path.join(DIR, os.path.basename(a["archivo"])), "rb") as fh:
                 d = comprobante_pdf.leer(fh.read(MAX_COMP + 1), a["archivo"].rsplit(".", 1)[-1].lower())
         except OSError:
             pass
         with db.tx() as c:
-            c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, lectura=? WHERE id=? AND lectura IS NULL",
-                      (d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"], a["id"]))
+            c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, lectura=?, letra=? WHERE id=? AND lectura IS NULL",
+                      (d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"], d["letra"], a["id"]))
 
 
 def corregir_comprobante(aid, datos, usuario):
@@ -504,9 +504,10 @@ def corregir_comprobante(aid, datos, usuario):
         a = c.execute("SELECT a.id, a.item_id, a.nombre FROM fp_archivos a WHERE a.id=?", (aid,)).fetchone()
         if not a:
             raise LookupError("Comprobante inexistente.")
-        c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, lectura='manual' WHERE id=?",
-                  (_txt(datos.get("tipo"), 60), pv.zfill(5) if pv else "", nro.zfill(8) if nro else "", _txt(datos.get("concepto"), 300), aid))
-        _evento(c, a["item_id"], usuario, "Datos del comprobante", f"«{a['nombre']}» · {pv.zfill(5) if pv else '—'}-{nro.zfill(8) if nro else '—'} · cargados a mano")
+        letra = str(datos.get("letra") or "").strip().upper()
+        c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, letra=?, lectura='manual' WHERE id=?",
+                  (_txt(datos.get("tipo"), 60), str(int(pv)).zfill(4) if pv else "", nro.zfill(8) if nro else "", _txt(datos.get("concepto"), 300), letra if letra in LETRAS else "", aid))
+        _evento(c, a["item_id"], usuario, "Datos del comprobante", f"«{a['nombre']}» · {str(int(pv)).zfill(4) if pv else '—'}-{nro.zfill(8) if nro else '—'} · cargados a mano")
     return {"item_id": a["item_id"]}
 
 
@@ -613,7 +614,25 @@ def _validar(nombre, contenido):
     return "jpg" if ext == "jpeg" else ext, limpio
 
 
-def _adjuntar(c, item, nombre, contenido, origen, usuario):
+LETRAS = ("A", "B", "C", "M")
+
+
+def datos_comprobante(d):
+    """Valida los datos que el analista confirma al adjuntar: punto de venta (4 dígitos), número (8 dígitos), letra y tipo."""
+    pv, nro = re.sub(r"\D", "", str(d.get("pto_venta") or "")), re.sub(r"\D", "", str(d.get("nro_comp") or ""))
+    letra, tipo = str(d.get("letra") or "").strip().upper(), str(d.get("tipo") or "").strip()
+    if not pv or len(pv) > 5 or int(pv) == 0:
+        raise ValueError("Completá el punto de venta (cuatro dígitos).")
+    if not nro or len(nro) > 8 or int(nro) == 0:
+        raise ValueError("Completá el número de comprobante (ocho dígitos).")
+    if letra not in LETRAS:
+        raise ValueError("Elegí la letra del comprobante.")
+    if tipo not in (FCE, FVE):
+        raise ValueError("Elegí el tipo de comprobante.")
+    return {"pto_venta": str(int(pv)).zfill(4), "nro_comp": nro.zfill(8), "letra": letra, "tipo": tipo}
+
+
+def _adjuntar(c, item, nombre, contenido, origen, usuario, datos=None):
     if item["estado"] == "Completada":
         raise ValueError("Esa fila ya está completada: no admite más comprobantes.")
     if c.execute("SELECT COUNT(*) FROM fp_archivos WHERE item_id=?", (item["id"],)).fetchone()[0] >= 6:
@@ -626,8 +645,10 @@ def _adjuntar(c, item, nombre, contenido, origen, usuario):
     os.chmod(ruta, 0o600)
     from . import comprobante_pdf
     d = comprobante_pdf.leer(contenido, ext)
-    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-              (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen, d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"]))
+    if datos:                    # lo que confirmó el analista manda sobre lo leído
+        d.update(datos, estado="confirmado")
+    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura, letra) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+              (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen, d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"], d["letra"]))
     if item["estado"] != "Confeccionada":
         c.execute("UPDATE fp_items SET estado='Confeccionada', confeccionada=?, origen_comp=? WHERE id=?", (ahora_txt(), origen, item["id"]))
     _evento(c, item["id"], usuario, "Confeccionada" if item["estado"] != "Confeccionada" else "Comprobante agregado",
@@ -635,12 +656,14 @@ def _adjuntar(c, item, nombre, contenido, origen, usuario):
     return limpio
 
 
-def adjuntar_analista(item_id, nombre, contenido, usuario):
+def adjuntar_analista(item_id, nombre, contenido, usuario, datos):
+    datos = datos_comprobante(datos or {})
     with db.tx() as c:
         i = c.execute("SELECT * FROM fp_items WHERE id=?", (item_id,)).fetchone()
         if not i:
             raise LookupError("Fila inexistente.")
-        limpio = _adjuntar(c, i, nombre, contenido, "analista", usuario)
+        limpio = _adjuntar(c, i, nombre, contenido, "analista", usuario, datos)
+        _evento(c, i["id"], usuario, "Datos del comprobante", f"{datos['tipo']} {datos['letra']} {datos['pto_venta']}-{datos['nro_comp']}")
         f = c.execute("SELECT numero FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
     return {"numero": f["numero"], "matricula": i["matricula"], "archivo": limpio}
 
