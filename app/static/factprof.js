@@ -40,6 +40,7 @@ VISTAS.fp_relevar = async () => {
   $$("[data-fac]").forEach(b => b.onclick = () => { FP.factura = +b.dataset.fac; FP.sel = new Set(); asRecargar(); });
   $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { FP.factura = +tr.dataset.id; FP.sel = new Set(); asRecargar(); });
   if ($("#fpRel")) $("#fpRel").onclick = fpFormRelevar;
+  if (FP.jobVivo) fpSeguir(FP.jobVivo);
   $("#fpMan").onclick = fpFormManual;
 };
 
@@ -78,7 +79,11 @@ function fpSeguir(jid) {
       ${fin && res.nuevas ? `<br>${FP.sub === "SEROS" ? "Relevamientos actualizados" : "Facturas nuevas"}: ${res.nuevas.length ? esc(res.nuevas.join(", ")) : "ninguna"}.` : ""}
       ${job.avisos.map(a => `<br>${esc(a)}`).join("")}
       ${fin && res.diagnostico ? `<br>Se guardó lo que mostró EVWEB para poder ajustar el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(res.diagnostico)}">descargar diagnóstico</a>` : " (lo descarga el administrador)"}. Mientras tanto podés cargar la factura a mano.` : ""}</div>`;
-    if (fin) { clearInterval(S.pollBot); if (res.nuevas && res.nuevas.length) { const h = caja.innerHTML; await asRecargar(); if ($("#fpJob")) $("#fpJob").innerHTML = h; } }
+    if (!fin && FP.sub === "SEROS" && !FP.factura && (fpSeguir.n = (fpSeguir.n || 0) + 1) % 8 === 0) {      // SEROS va guardando: se refresca la lista cada tanto
+      const r = await api("/api/factprof/facturas?seccion=SEROS"); const cuerpo = $("#vista tbody");
+      if (r.filas.length && (!cuerpo || cuerpo.querySelectorAll("tr[data-id]").length !== r.filas.length)) { FP.jobVivo = jid; return asRecargar(); }
+    }
+    if (fin) { FP.jobVivo = null; clearInterval(S.pollBot); if (res.nuevas && res.nuevas.length) { const h = caja.innerHTML; await asRecargar(); if ($("#fpJob")) $("#fpJob").innerHTML = h; } }
   };
   pintar().catch(fallo); S.pollBot = setInterval(() => pintar().catch(() => {}), 2500);
 }

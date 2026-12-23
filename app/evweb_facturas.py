@@ -116,6 +116,21 @@ JS_MAS = """() => { ['scroll', 'wheel'].forEach(t => { window.dispatchEvent(new 
   if (b) { b.click(); return true; } return false; }"""
 
 
+# Cómo está armada la pantalla de la composición (sin nombres ni importes): paginado, selectores, textos del tipo «1 a 10 de 45».
+JS_ESTRUCTURA = """() => { const t = [...document.querySelectorAll('table')].find(x => /matricula/i.test(x.innerText || '') && /profesional/i.test(x.innerText || ''));
+  if (!t) return ''; const corto = (h, n) => (h || '').replace(/\\s+/g, ' ').slice(0, n);
+  const cad = []; let e = t; for (let i = 0; i < 4 && e; i++, e = e.parentElement) { const s = getComputedStyle(e); cad.push(e.tagName + '#' + e.id + '.' + corto(e.className + '', 60) + '[' + s.overflowY + ' ' + e.clientHeight + '/' + e.scrollHeight + ']'); }
+  const txt = [...document.querySelectorAll('span, div, td, label, a, p')].filter(x => !x.children.length && /(mostrando|registros|p[aá]gina|\\d+\\s*(a|al|-)\\s*\\d+\\s*de\\s*\\d+)/i.test(x.innerText || '') && (x.innerText || '').length < 90).slice(0, 3).map(x => x.innerText.trim());
+  const pag = [...document.querySelectorAll('[class*=pag i], [id*=pag i], [class*=Pag], [id*=Pag], tfoot, [onclick*=Page], a[href*=Page]')].slice(0, 2).map(x => corto(x.outerHTML.replace(/>[^<]{4,}</g, '>…<'), 420));
+  const sel = [...document.querySelectorAll('select')].map(x => x.id + '/' + x.name + '(' + x.options.length + ')').slice(0, 6);
+  const scr = [...document.scripts].map(x => (x.src || '').split('/').pop()).filter(Boolean).slice(0, 14);
+  const sig = t.nextElementSibling ? corto(t.nextElementSibling.outerHTML.replace(/>[^<]{4,}</g, '>…<'), 300) : '';
+  const filas = t.querySelectorAll('tbody tr').length || t.querySelectorAll('tr').length;
+  const ult = t.querySelector('tr:last-child'); const ultima = ult ? corto(ult.outerHTML.replace(/>[^<]{3,}</g, '>…<'), 260) : '';
+  return 'tabla ' + cad.join(' < ') + ' · filas ' + filas + ' · ventana ' + innerHeight + '/' + document.documentElement.scrollHeight + ' · dataTable ' + !!(window.jQuery && jQuery.fn && jQuery.fn.dataTable)
+    + ' · textos ' + JSON.stringify(txt) + ' · paginado ' + JSON.stringify(pag) + ' · selects ' + sel.join(',') + ' · después ' + sig + ' · última fila ' + ultima + ' · scripts ' + scr.join(','); }"""
+
+
 def _composicion(page, necesarias):
     """Lee la tabla de composición completa: pide ver todo y, si igual viene por tandas, baja y pasa de página juntando las filas."""
     idx, cab, filas = _tabla(page.frames, necesarias)
@@ -380,6 +395,13 @@ def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, head
                 from .factprof import importe
                 if abs(sum(importe(x["total"]) for x in f["filas"]) - importe(f["total_cobrar"])) >= 0.05 and not res["diagnostico"]:
                     res["diagnostico"] = _diagnostico(page, carpeta_diag, f"detalle-{sello}.html")      # para ver por qué no cuadra
+                    for fr in page.frames:
+                        try:
+                            e_ = fr.evaluate(JS_ESTRUCTURA)
+                            if e_:
+                                res["avisos"].append(f"Estructura de la composición de {f['numero']} ({len(f['filas'])} filas leídas): {e_}"[:1800])
+                        except Exception:
+                            pass
                 res["facturas"].append(f)
             return res
         except Exception as e:

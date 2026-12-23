@@ -160,7 +160,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 29"
+VERSION = "23/12/2026 · 30"
 
 
 @app.get("/api/health")
@@ -1985,12 +1985,15 @@ def _run_seros(jid, usuario, clave, quien, desde="", automatica=False):
         job["progreso"] = (texto, float(pct))
         job["log"].append(f"{datetime.now():%H:%M:%S} {texto}")
 
+    parcial = []
     try:
         with _bot_lock:   # un solo navegador automático a la vez
-            res = seros_bot.relevar(usuario, clave, desde, prog, factprof.DIR_DIAG, HEADLESS)
+            res = seros_bot.relevar(usuario, clave, desde, prog, factprof.DIR_DIAG, HEADLESS,
+                                    al_encontrar=lambda filas: parcial.extend(factprof.agregar_seros(filas, quien["usuario"])["nuevas"]))
         g = factprof.agregar_seros(res["filas"], quien["usuario"])       # lo que llegó a leer se guarda aunque se haya cortado
-        job["avisos"] = res["avisos"] + [f"Pagos sin comprobante desde {desde[5:]}/{desde[:4]}: {len(res['filas'])} · agregados: {g['agregadas']}"] + \
+        job["avisos"] = res["avisos"] + [f"Pagos sin comprobante desde {desde[5:]}/{desde[:4]}: {len(res['filas'])}"] + \
             ([f"{g['sin_padron']} profesional(es) no están en el Padrón por CUIT: no van a tener mail para la solicitud."] if g["sin_padron"] else [])
+        g["nuevas"] = sorted({x.split(" (")[0] for x in parcial + g["nuevas"]})
         job["resultado"] = {"nuevas": g["nuevas"], "diagnostico": res["diagnostico"]}
         auditar(quien["usuario"], quien["ip"], "factprof.relevar_fin", None, "seccion", "SEROS",
                 {"nuevas": g["nuevas"], "error": res["error"], "avisos": job["avisos"], "diagnostico": res["diagnostico"]})
@@ -2030,7 +2033,7 @@ async def fp_relevar(request: Request, u=Auth):
     jid = uuid.uuid4().hex
     JOBS[jid] = {"id": jid, "os": "FP:" + seccion, "estado": "corriendo", "progreso": ("Iniciando…", 0.02), "log": [], "avisos": [], "error": None,
                  "resultado": None, "tramos": []}
-    A(u, "factprof.relevar_inicio", None, "seccion", seccion, usuario_evweb=str(d["usuario"])[:60])
+    A(u, "factprof.relevar_inicio", None, "seccion", seccion, sitio="extranet del ISSyS" if seccion == "SEROS" else "EVWEB", usuario=str(d["usuario"])[:60])
     if seccion == "SEROS":
         threading.Thread(target=_run_seros, args=(jid, str(d["usuario"]), str(d["clave"]), u, mes), daemon=True).start()
         return {"job": jid}

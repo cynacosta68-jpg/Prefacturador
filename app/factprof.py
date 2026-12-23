@@ -186,7 +186,7 @@ def pausar_auto(motivo, sistema="evweb"):
 
 def registrar_auto(seccion, texto, automatica, avisos=(), diagnostico=""):
     _poner(**{f"auto__{seccion}__fecha": ahora_txt(), f"auto__{seccion}__texto": _txt(texto, 300), f"auto__{seccion}__modo": "automática" if automatica else "manual",
-              f"auto__{seccion}__avisos": "\n".join(str(a)[:400] for a in list(avisos)[:12]), f"auto__{seccion}__diag": str(diagnostico or "")[:80]})
+              f"auto__{seccion}__avisos": "\n".join(str(a)[:1800] for a in list(avisos)[:14]), f"auto__{seccion}__diag": str(diagnostico or "")[:80]})
 
 
 def diagnosticos():
