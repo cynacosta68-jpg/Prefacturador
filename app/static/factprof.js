@@ -21,6 +21,7 @@ VISTAS.fp_relevar = async () => {
     ${FP.cfg.mail_configurado ? "" : `<div class="aviso">El envío de mails no está configurado: no se van a poder solicitar facturas ni enviar presentaciones.</div>`}
     <div class="barra"><button class="btn primario" id="fpRel">Iniciar relevamiento</button>${FP.sub === "SEROS" ? ` <a class="btn" href="${esc(sec.portal)}" target="_blank" rel="noopener noreferrer">Abrir la extranet de SEROS</a>` : ""}
       <button class="btn" id="fpMan">Cargar ${FP.sub === "SEROS" ? "relevamiento" : "factura"} a mano</button>
+      ${S.me.rol === "admin" && r.filas.length ? `<button class="btn peligro" id="fpVaciar">Eliminar todo lo relevado</button>` : ""}
       <span class="suave">${FP.sub === "SEROS" ? "Extranet del ISSyS · prestadores que no están de baja · pagos sin comprobante presentado (columna Bruto)" : `EVWEB · obra social ${esc(sec.codigo)} · facturas emitidas en el mes · no duplica las ya cargadas`}</span></div>
     ${fpAuto(FP.cfg, FP.sub)}
     <div id="fpJob"></div>
@@ -36,6 +37,16 @@ VISTAS.fp_relevar = async () => {
     if (!await confirmar(`¿Eliminar la factura ${b.dataset.num}? El relevamiento no la va a volver a traer.`, "Eliminar", "peligro")) return;
     try { await api("/api/factprof/facturas/" + b.dataset.fdel, { method: "DELETE" }); toast("Factura eliminada"); asRecargar(); } catch (err) { fallo(err); }
   });
+  if ($("#fpVaciar")) $("#fpVaciar").onclick = () => {
+    modal(`<h3>Eliminar todo lo relevado de ${esc(sec.nombre)}</h3>
+      <p>Se borran las <b>${r.filas.length}</b> ${FP.sub === "SEROS" ? "relevamientos" : "facturas"} de ${esc(sec.nombre)} con todo lo que tienen: filas de profesionales, solicitudes enviadas, comprobantes adjuntos, presentaciones y notas de crédito. Las demás obras sociales no se tocan.</p>
+      <p class="error">No se puede deshacer. Los enlaces ya enviados a profesionales y obras sociales dejan de funcionar.</p>
+      <form id="fVac" novalidate><label>Para confirmar, escribí ELIMINAR<input name="confirmacion" autocomplete="off"></label><p id="vacErr" class="error" role="alert"></p>
+      <div class="pie"><button class="btn" type="button" data-cerrar>Cancelar</button><button class="btn peligro">Eliminar todo</button></div></form>`);
+    $("#fVac").onsubmit = async ev => { ev.preventDefault();
+      try { const x = await api("/api/factprof/vaciar", { json: { seccion: FP.sub, confirmacion: ev.target.confirmacion.value } }); cerrarModal(); toast(`Eliminado: ${x.facturas} facturas, ${x.filas} filas, ${x.archivos} archivos`); asRecargar(); }
+      catch (x) { $("#vacErr").textContent = x.message; } };
+  };
   if ($("#fpRest")) $("#fpRest").onclick = async () => { await api("/api/factprof/descartadas/restaurar", { json: { seccion: FP.sub } }); toast("En el próximo relevamiento se vuelven a traer"); asRecargar(); };
   $$("[data-fsub]").forEach(b => b.onclick = () => { clearInterval(S.pollBot); FP.sub = b.dataset.fsub; asRecargar(); });
   $$("[data-fac]").forEach(b => b.onclick = () => { FP.factura = +b.dataset.fac; FP.sel = new Set(); asRecargar(); });
@@ -218,9 +229,12 @@ function fpFormAdjuntar(i) {
       <div class="rejilla"><label>Punto de venta (4 dígitos)<input name="pto_venta" inputmode="numeric" maxlength="5" placeholder="0003" required></label>
         <label>N.º de comprobante (8 dígitos)<input name="nro_comp" inputmode="numeric" maxlength="8" placeholder="00000848" required></label>
         <label>Letra<select name="letra" required><option value="">Elegir…</option>${["A", "B", "C", "M"].map(l => `<option>${l}</option>`).join("")}</select></label>
-        <label>Tipo de comprobante<select name="tipo" required>${[FVE, FCE].map(t => `<option ${t === tipo ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label></div>
+        <label>Tipo de comprobante<select name="tipo" required>${[FVE, FCE].map(t => `<option ${t === tipo ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <label id="adjVto">Vencimiento de la FCE<input type="date" name="vto" value="${esc(i.vto_sugerido || "")}"><small class="suave">${i.vto_sugerido ? "Según el cronograma. Corregilo si la factura dice otra fecha." : "El cronograma no tiene esta fecha: cargala a mano."}</small></label></div>
       ${AS_PIE("Adjuntar")}</form>`);
   const f = $("#fAdj"), malo = a => !a ? "Elegí el archivo de la factura." : !/\.(pdf|png|jpe?g)$/i.test(a.name) ? "El comprobante debe ser un archivo PDF, PNG o JPG." : a.size > 5 * 1024 * 1024 ? "El archivo supera los 5 MB." : "";
+  const verVto = () => $("#adjVto").classList.toggle("oculto", !i.pide_vto || f.tipo.value !== FCE);
+  f.tipo.onchange = verVto; verVto();
   f.archivo.onchange = async () => {
     const a = f.archivo.files[0]; $("#asErr").textContent = malo(a); if (malo(a)) return;
     $("#adjLeido").textContent = "Leyendo los datos del comprobante…";
@@ -228,12 +242,13 @@ function fpFormAdjuntar(i) {
       const fd = new FormData(); fd.append("archivo", a); const r = await api("/api/factprof/comprobante/leer", { method: "POST", body: fd });
       if (r.pto_venta) f.pto_venta.value = r.pto_venta; if (r.nro_comp) f.nro_comp.value = r.nro_comp; if (r.letra) f.letra.value = r.letra;
       if (/cr[eé]dito electr/i.test(r.tipo || "")) f.tipo.value = FCE; else if (/^factura/i.test(r.tipo || "")) f.tipo.value = FVE;
+      verVto();
       $("#adjLeido").textContent = r.nro_comp ? `Datos leídos del PDF${r.concepto ? " · " + r.concepto : ""}. Revisalos antes de adjuntar.` : `${r.motivo || "No se pudieron leer los datos."} Completalos a mano.`;
     } catch (e) { $("#adjLeido").textContent = "No se pudieron leer los datos: completalos a mano."; }
   };
   f.onsubmit = async e => {
     e.preventDefault(); const a = f.archivo.files[0], pv = f.pto_venta.value.replace(/\D/g, ""), nro = f.nro_comp.value.replace(/\D/g, "");
-    const err = malo(a) || (!pv || +pv === 0 || pv.length > 5 ? "Completá el punto de venta (cuatro dígitos)." : !nro || +nro === 0 ? "Completá el número de comprobante (ocho dígitos)." : !f.letra.value ? "Elegí la letra del comprobante." : "");
+    const err = malo(a) || (!pv || +pv === 0 || pv.length > 5 ? "Completá el punto de venta (cuatro dígitos)." : !nro || +nro === 0 ? "Completá el número de comprobante (ocho dígitos)." : !f.letra.value ? "Elegí la letra del comprobante." : i.pide_vto && f.tipo.value === FCE && !f.vto.value ? "Cargá el vencimiento de la factura de crédito electrónica." : "");
     if (err) return void ($("#asErr").textContent = err);
     const fd = new FormData(f);
     try { await api(`/api/factprof/items/${i.id}/comprobante`, { method: "POST", body: fd }); cerrarModal(); toast("Factura adjuntada: la fila quedó Confeccionada"); asRecargar(); } catch (x) { $("#asErr").textContent = x.message; }
@@ -273,7 +288,7 @@ async function fpTraza(id) {
     <dl class="detalleFila">${dato("Matrícula", i.matricula)}${dato(i.seccion === "SEROS" ? "Relevamiento" : "Factura global", i.numero)}${dato("Total a cobrar", pesos(i.total))}${dato("Comprobante pedido", i.tipo_comp)}
       ${dato("Mail de la solicitud", i.mail)}${dato("Solicitada", asFecha(i.solicitada) + (i.solicitudes > 1 ? ` · ${i.solicitudes} veces` : ""))}${dato("Confeccionada", asFecha(i.confeccionada) + (i.origen_comp ? (i.origen_comp === "mail" ? " · por el profesional" : " · por el analista") : ""))}${dato("Completada", asFecha(i.completada) + (i.lote ? " · lote " + i.lote : ""))}</dl>
     <h3>Comprobantes</h3>${d.archivos.length ? `<ul class="fpArch">${d.archivos.map(a => `<li><a href="/api/factprof/archivos/${a.id}" download>${ICO_CLIP}${esc(a.nombre)}</a> <span class="suave">${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviado por el profesional" : "cargado por el analista"}</span>
-      <dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Letra", a.letra)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${dato("Concepto", a.concepto)}</dl>
+      <dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Letra", a.letra)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${a.vto ? dato("Vencimiento FCE", asFecha(a.vto)) : ""}${dato("Concepto", a.concepto)}</dl>
       <span class="suave">${a.lectura === "confirmado" ? "Datos confirmados por el analista al adjuntar." : a.lectura === "leido" ? "Datos leídos del PDF." : a.lectura === "manual" ? "Datos cargados a mano." : "No se pudieron leer los datos (imagen o PDF escaneado): cargalos a mano."}</span>
       <button class="btn mini" data-compd="${a.id}">${a.lectura === "sin_leer" ? "Cargar datos" : "Corregir datos"}</button></li>`).join("")}</ul>` : `<p class="suave">Todavía no hay comprobantes.</p>`}
     <h3>Trazabilidad</h3><ul class="asLista">${d.eventos.map(e => `<li><span>${asFecha(e.fecha)} · ${esc(e.usuario)}</span><p><b>${esc(e.tipo)}</b>${e.detalle ? " · " + esc(e.detalle) : ""}</p></li>`).join("")}</ul>
@@ -287,6 +302,7 @@ function fpDatosComp(itemId, a) {
       <label>Letra<select name="letra"><option value="">—</option>${["A", "B", "C", "M"].map(l => `<option ${a.letra === l ? "selected" : ""}>${l}</option>`).join("")}</select></label>
       <label>Punto de venta<input name="pto_venta" inputmode="numeric" maxlength="5" value="${esc(a.pto_venta || "")}"></label>
       <label>N.º de comprobante<input name="nro_comp" inputmode="numeric" maxlength="8" value="${esc(a.nro_comp || "")}"></label>
+      <label>Vencimiento (solo FCE de MEDIFE)<input type="date" name="vto" value="${esc(a.vto || "")}"></label>
       </div><label>Concepto<textarea name="concepto" maxlength="300" rows="3">${esc(a.concepto || "")}</textarea></label>
       <div class="pie"><button type="button" class="btn" id="fCompV">Volver</button><button class="btn primario">Guardar</button></div></form>`);
   $("#fCompV").onclick = () => fpTraza(itemId);

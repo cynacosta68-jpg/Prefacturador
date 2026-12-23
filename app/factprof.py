@@ -24,6 +24,15 @@ AVANCE = {"Pendiente": 0, "Solicitada": 33, "Confeccionada": 66, "Completada": 1
 FCE, FVE = "Factura de crédito electrónica (FCE)", "Factura electrónica"
 TOPE_FCE_INICIAL = "5549862"
 ENLACE_DIAS, PLAZO_HABILES = 30, 2
+# Cronograma de vencimientos de la FCE (plazo de pago de 45 días): presentación hasta el día 10 de cada mes → vencimiento a colocar en la factura.
+CRONOGRAMA_FCE = {'2026-10': '2026-11-25', '2026-11': '2026-12-25', '2026-12': '2027-01-25', '2027-01': '2027-02-25', '2027-02': '2027-03-25', '2027-03': '2027-04-26', '2027-04': '2027-05-24', '2027-05': '2027-06-25', '2027-06': '2027-07-26', '2027-07': '2027-08-25', '2027-08': '2027-09-25', '2027-09': '2027-10-25', '2027-10': '2027-11-25', '2027-11': '2027-12-25', '2027-12': '2028-01-25', '2028-01': '2028-02-25', '2028-02': '2028-03-25'}
+
+
+def vto_fce(hoy=None):
+    """Vencimiento que corresponde a una FCE pedida hoy: hasta el día 10 va el del mes; desde el 11, el del mes siguiente. "" si el cronograma no llega."""
+    h = hoy or datetime.now()
+    a, m = (h.year, h.month) if h.day <= 10 else (h.year + h.month // 12, h.month % 12 + 1)
+    return CRONOGRAMA_FCE.get(f"{a}-{m:02d}", "")
 ENLACE_PRES_DIAS = 60        # vigencia del enlace con los comprobantes que recibe la obra social
 MAX_COMP = 5 * 1024 * 1024
 ZIP_MAX = 15 * 1024 * 1024
@@ -81,7 +90,9 @@ def preparar():
         for col in ("token_hash", "token_vence"):            # enlace de descarga para la obra social
             if col not in tp:
                 c.execute(f"ALTER TABLE fp_presentaciones ADD COLUMN {col} TEXT")
-        for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura", "letra"):       # datos del comprobante
+        if "vto_fce" not in {r[1] for r in c.execute("PRAGMA table_info(fp_items)")}:     # vencimiento de la FCE informado en la solicitud
+            c.execute("ALTER TABLE fp_items ADD COLUMN vto_fce TEXT")
+        for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura", "letra", "vto"):       # datos del comprobante
             if col not in tiene:
                 c.execute(f"ALTER TABLE fp_archivos ADD COLUMN {col} TEXT")
 
@@ -475,6 +486,41 @@ def eliminar_factura(fid, usuario, descartar=True):
     return {"numero": f["numero"], "seccion": f["seccion"]}
 
 
+def vaciar(seccion, usuario):
+    """Empezar de cero en una obra social: borra todas sus facturas relevadas con lo que cuelga de ellas (filas, solicitudes, comprobantes,
+    presentaciones y notas de crédito) y la lista de eliminadas, para que el próximo relevamiento traiga todo de nuevo. No se puede deshacer."""
+    with db.tx() as c:
+        fids = [r["id"] for r in c.execute("SELECT id FROM fp_facturas WHERE seccion=?", (seccion,))]
+        m = ",".join("?" * len(fids)) or "NULL"
+        iids = [r["id"] for r in c.execute(f"SELECT id FROM fp_items WHERE factura_id IN ({m})", fids)]
+        mi = ",".join("?" * len(iids)) or "NULL"
+        tiene_nc = bool(c.execute("SELECT 1 FROM sqlite_master WHERE name='fp_nc'").fetchone())
+        archivos = [os.path.join(DIR, os.path.basename(r["archivo"])) for r in c.execute(f"SELECT archivo FROM fp_archivos WHERE item_id IN ({mi})", iids)]
+        ncs = 0
+        if tiene_nc:
+            nids = [r["id"] for r in c.execute(f"SELECT id FROM fp_nc WHERE factura_id IN ({m})", fids)]
+            mn = ",".join("?" * len(nids)) or "NULL"
+            archivos += [os.path.join(DIR, "nc", os.path.basename(r["archivo"])) for r in c.execute(f"SELECT archivo FROM fp_nc_archivos WHERE nc_id IN ({mn})", nids)]
+            c.execute(f"DELETE FROM fp_nc_archivos WHERE nc_id IN ({mn})", nids)
+            c.execute(f"DELETE FROM fp_nc_eventos WHERE nc_id IN ({mn})", nids)
+            c.execute(f"DELETE FROM fp_nc WHERE id IN ({mn})", nids)
+            ncs = len(nids)
+        c.execute(f"DELETE FROM fp_archivos WHERE item_id IN ({mi})", iids)
+        c.execute(f"DELETE FROM fp_eventos WHERE item_id IN ({mi})", iids)
+        c.execute(f"DELETE FROM fp_items WHERE id IN ({mi})", iids)
+        c.execute(f"DELETE FROM fp_facturas WHERE id IN ({m})", fids)
+        pres = c.execute("DELETE FROM fp_presentaciones WHERE seccion=?", (seccion,)).rowcount
+        c.execute("DELETE FROM fp_config WHERE clave LIKE ?", (f"descartada.{seccion}.%",))
+    borrados = 0
+    for ruta in archivos:            # los comprobantes tienen datos personales: no quedan sueltos en el disco
+        try:
+            os.remove(ruta)
+            borrados += 1
+        except OSError:
+            pass
+    return {"facturas": len(fids), "filas": len(iids), "archivos": borrados, "presentaciones": pres, "notas_credito": ncs}
+
+
 def trazabilidad(item_id):
     i = db.q1("SELECT i.*, f.numero, f.seccion FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE i.id=?", (item_id,))
     if not i:
@@ -483,7 +529,7 @@ def trazabilidad(item_id):
         i.pop(k, None)
     _leer_pendientes(item_id)
     return {"item": i, "eventos": db.q("SELECT fecha, usuario, tipo, detalle FROM fp_eventos WHERE item_id=? ORDER BY id", (item_id,)),
-            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen, tipo, letra, pto_venta, nro_comp, concepto, lectura FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
+            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen, tipo, letra, pto_venta, nro_comp, concepto, lectura, vto FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
 
 
 def _leer_pendientes(item_id):
@@ -511,8 +557,9 @@ def corregir_comprobante(aid, datos, usuario):
         if not a:
             raise LookupError("Comprobante inexistente.")
         letra = str(datos.get("letra") or "").strip().upper()
-        c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, letra=?, lectura='manual' WHERE id=?",
-                  (_txt(datos.get("tipo"), 60), str(int(pv)).zfill(4) if pv else "", nro.zfill(8) if nro else "", _txt(datos.get("concepto"), 300), letra if letra in LETRAS else "", aid))
+        vto = _fecha(datos.get("vto"), "el vencimiento de la factura de crédito electrónica", False)
+        c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, letra=?, vto=?, lectura='manual' WHERE id=?",
+                  (_txt(datos.get("tipo"), 60), str(int(pv)).zfill(4) if pv else "", nro.zfill(8) if nro else "", _txt(datos.get("concepto"), 300), letra if letra in LETRAS else "", vto, aid))
         _evento(c, a["item_id"], usuario, "Datos del comprobante", f"«{a['nombre']}» · {str(int(pv)).zfill(4) if pv else '—'}-{nro.zfill(8) if nro else '—'} · cargados a mano")
     return {"item_id": a["item_id"]}
 
@@ -532,6 +579,8 @@ def _texto_solicitud(f, i, sec, tipo):
          ("tabla", "Datos del importe por facturar", [("Total factura", _pesos(i["total"]))] if seros else _tabla_importes(i, "Total factura")),
          ("t", "Concepto a facturar", concepto)]
     if tipo == FCE:
+        if i.get("vto_fce"):
+            p.append(("t", "Fecha de vencimiento del pago a colocar en la factura", _dma(i["vto_fce"])))
         p.append("Al ser una factura de crédito electrónica, debe colocar el CBU del emisor y elegir la opción de circulación abierta.")
     p.append(f"A partir de esta solicitud cuenta con {PLAZO_HABILES} (dos) días hábiles como máximo para el envío. "
              "Con el botón «Responder y adjuntar factura» nos la hace llegar sin necesidad de responder este mail.")
@@ -585,9 +634,11 @@ def solicitar(ids, tipo, usuario, url_base):
             token = secrets.token_urlsafe(16)
             vence = (datetime.now() + timedelta(days=ENLACE_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
             otra = i["estado"] == "Solicitada"
-            c.execute("UPDATE fp_items SET estado='Solicitada', tipo_comp=?, mail=?, token_hash=?, token_vence=?, solicitada=?, solicitudes=solicitudes+1, mail_estado='enviando' WHERE id=?",
-                      (tipo_i, mail, hashlib.sha256(token.encode()).hexdigest(), vence, ahora_txt(), iid))
-            _evento(c, iid, usuario, "Re-solicitada" if otra else "Solicitada", f"{tipo_i} · mail a {mail}")
+            vto = vto_fce() if tipo_i == FCE and f["seccion"] == "MEDIFE" else ""       # el cronograma es de MEDIFE
+            c.execute("UPDATE fp_items SET estado='Solicitada', tipo_comp=?, mail=?, token_hash=?, token_vence=?, solicitada=?, solicitudes=solicitudes+1, mail_estado='enviando', vto_fce=? WHERE id=?",
+                      (tipo_i, mail, hashlib.sha256(token.encode()).hexdigest(), vence, ahora_txt(), vto, iid))
+            _evento(c, iid, usuario, "Re-solicitada" if otra else "Solicitada", f"{tipo_i} · mail a {mail}" + (f" · vencimiento {_dma(vto)}" if vto else ""))
+            i = {**dict(i), "vto_fce": vto}
             envios.append((iid, mail, dict(f), dict(i), sec, tipo_i, token))
             hechas.append(iid)
     for iid, mail, f, i, sec, tipo_i, token in envios:
@@ -673,7 +724,8 @@ def datos_comprobante(d):
         raise ValueError("Elegí la letra del comprobante.")
     if tipo not in (FCE, FVE):
         raise ValueError("Elegí el tipo de comprobante.")
-    return {"pto_venta": str(int(pv)).zfill(4), "nro_comp": nro.zfill(8), "letra": letra, "tipo": tipo}
+    vto = _fecha(d.get("vto"), "el vencimiento de la factura de crédito electrónica", False) if tipo == FCE else ""
+    return {"pto_venta": str(int(pv)).zfill(4), "nro_comp": nro.zfill(8), "letra": letra, "tipo": tipo, "vto": vto}
 
 
 def _adjuntar(c, item, nombre, contenido, origen, usuario, datos=None):
@@ -691,8 +743,8 @@ def _adjuntar(c, item, nombre, contenido, origen, usuario, datos=None):
     d = comprobante_pdf.leer(contenido, ext)
     if datos:                    # lo que confirmó el analista manda sobre lo leído
         d.update(datos, estado="confirmado")
-    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura, letra) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-              (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen, d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"], d["letra"]))
+    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura, letra, vto) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+              (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen, d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"], d["letra"], d.get("vto") or ""))
     if item["estado"] != "Confeccionada":
         c.execute("UPDATE fp_items SET estado='Confeccionada', confeccionada=?, origen_comp=? WHERE id=?", (ahora_txt(), origen, item["id"]))
     _evento(c, item["id"], usuario, "Confeccionada" if item["estado"] != "Confeccionada" else "Comprobante agregado",
@@ -706,8 +758,12 @@ def adjuntar_analista(item_id, nombre, contenido, usuario, datos):
         i = c.execute("SELECT * FROM fp_items WHERE id=?", (item_id,)).fetchone()
         if not i:
             raise LookupError("Fila inexistente.")
+        if c.execute("SELECT seccion FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()["seccion"] != "MEDIFE":
+            datos["vto"] = ""            # el vencimiento según cronograma solo se pide en MEDIFE
+        elif datos["tipo"] == FCE and not datos["vto"]:
+            raise ValueError("Cargá el vencimiento de la factura de crédito electrónica (dd/mm/aaaa).")
         limpio = _adjuntar(c, i, nombre, contenido, "analista", usuario, datos)
-        _evento(c, i["id"], usuario, "Datos del comprobante", f"{datos['tipo']} {datos['letra']} {datos['pto_venta']}-{datos['nro_comp']}")
+        _evento(c, i["id"], usuario, "Datos del comprobante", f"{datos['tipo']} {datos['letra']} {datos['pto_venta']}-{datos['nro_comp']}" + (f" · vencimiento {_dma(datos['vto'])}" if datos["vto"] else ""))
         f = c.execute("SELECT numero FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
     return {"numero": f["numero"], "matricula": i["matricula"], "archivo": limpio}
 

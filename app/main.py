@@ -162,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 48"
+VERSION = "23/12/2026 · 51"
 
 
 @app.get("/api/health")
@@ -1919,8 +1919,11 @@ async def fp_factura_alta(request: Request, u=Auth):
 def fp_factura(fid: int, u=Auth):
     d = factprof.detalle_factura(fid)
     en_nc = {r["item_id"]: r["estado"] for r in db.q("SELECT item_id, estado FROM fp_nc WHERE factura_id=?", (fid,))}
+    medife = d["factura"]["seccion"] == "MEDIFE"
+    sugerido = factprof.vto_fce() if medife else ""
     for i in d["items"]:
         i["nc"] = en_nc.get(i["id"], "")
+        i["pide_vto"], i["vto_sugerido"] = medife, (i.get("vto_fce") or sugerido) if medife else ""
     return d
 
 
@@ -2046,6 +2049,19 @@ async def fp_relevar(request: Request, u=Auth):
         return {"job": jid}
     threading.Thread(target=_run_relevar, args=(jid, seccion, str(d["usuario"]), str(d["clave"]), u, mes), daemon=True).start()
     return {"job": jid}
+
+
+@app.post("/api/factprof/vaciar")
+async def fp_vaciar(request: Request, u=Admin):
+    d = await request.json()
+    seccion = factprof._sec(d.get("seccion"))
+    if str(d.get("confirmacion") or "").strip().upper() != "ELIMINAR":
+        raise HTTPException(400, "Escribí ELIMINAR para confirmar.")
+    if any(j.get("estado") == "corriendo" and str(j.get("os", "")).startswith("FP:") for j in JOBS.values()):
+        raise HTTPException(400, "Hay un relevamiento en curso: esperá a que termine o detenelo antes de eliminar.")
+    r = factprof.vaciar(seccion, u["usuario"])
+    A(u, "factprof.vaciar", None, "seccion", seccion, **r)
+    return r
 
 
 @app.post("/api/factprof/descartadas/restaurar")
