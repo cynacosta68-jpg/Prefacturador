@@ -717,3 +717,16 @@ Sirve para conseguir y presentar las facturas individuales que MEDIFE, SWISS MED
 
 Con «Ver» en cada fila está la trazabilidad completa y los comprobantes. En **Configuración** se cargan el monto a partir del cual
 corresponde factura de crédito electrónica y, por obra social, el CUIT, la condición fiscal, la razón social y los mails de destino.
+
+## Facturación a profesionales · datos del comprobante
+
+Al adjuntar una factura en PDF (la cargue el analista o la envíe el profesional desde el mail), la aplicación lee el tipo, el punto de venta, el número de comprobante y el concepto. Se ven con «Ver» en cada fila. Si el archivo es una imagen o un PDF escaneado no se pueden leer: con «Cargar datos» se completan a mano, y con «Corregir datos» se ajusta una lectura equivocada.
+
+## Facturación a profesionales · Notas de crédito (MEDIFE)
+
+1. En la composición de una factura de MEDIFE, tildá las filas con débitos y usá «Analizar débitos». Las partidas pasan a la sección «Notas de crédito» en estado **Solicitado**.
+2. En «Notas de crédito» se ve el resumen de cada factura general; con doble clic se abren solo las partidas traídas.
+3. «Gestionar» en cada partida: cargá el importe y el motivo del débito e indicá si corresponde. La partida pasa a **Analizado**. Se pueden adjuntar la solicitud de débito y la documentación.
+4. Si **no corresponde**: indicá el porqué, adjuntá la documentación (obligatoria) y usá «Reclamar». Sale un mail a MEDIFE con los adjuntos y la partida pasa a **Reclamado**. Cuando MEDIFE responde: «aceptó el reclamo» finaliza la gestión; «lo rechazó» deja el débito firme y habilita la nota de crédito.
+5. Si **corresponde**: «Solicitar NC» manda al profesional el mismo mensaje de la solicitud de factura, pero por una nota de crédito (**NC solicitada**). Cuando la adjunta, pasa a **NC recibida**.
+6. Con la NC adjunta se habilita «Ir al portal de MEDIFE». Una vez presentada, «Enviada» deja la gestión **Finalizada**.
