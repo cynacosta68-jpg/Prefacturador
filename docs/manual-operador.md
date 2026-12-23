@@ -698,11 +698,14 @@ Sirve para conseguir y presentar las facturas individuales que MEDIFE, SWISS MED
 
 1. **Relevar.** En cada obra social, «Iniciar relevamiento» entra a EVWEB con el usuario del referente (no se guarda), trae las facturas
    que todavía no estén cargadas y su composición por profesional. También se puede «Cargar a mano» pegando la tabla «Detalles de importes
-   facturado por profesional». SEROS por ahora se carga a mano, con el Bruto en «Total a cobrar». El sistema avisa si la suma de la
+   facturado por profesional». El sistema avisa si la suma de la
    composición no coincide con el total de la factura.
    El relevamiento trae las facturas **emitidas en el mes** (se puede elegir otro mes al iniciarlo). Si el administrador guarda un usuario
    de EVWEB en Configuración, el sistema **se actualiza solo todos los días** y agrega las facturas nuevas; en cada obra social se ve
    cuándo fue la última actualización y qué trajo.
+   **SEROS** se releva solo desde la extranet del ISSyS: recorre los prestadores que no están de baja y trae los pagos que todavía no
+   tienen el comprobante presentado por el total, con su importe Bruto. Arma un relevamiento por mes («SEROS 10/2026») y le va sumando
+   los pagos nuevos. Si eliminás una factura o un relevamiento, no vuelve a traerse (se puede revertir debajo de la lista).
 2. **Solicitar.** Con doble clic en una factura se ve su composición. Tildás las filas y usás «Solicitar factura individual»: a cada
    profesional le llega un mail con el tipo de comprobante, los datos de la obra social, sus importes, el concepto y el botón «Responder y
    adjuntar factura». Tiene 2 días hábiles; pasado ese plazo la fila se marca «Sin respuesta» y se puede re-solicitar. Los que no tienen
