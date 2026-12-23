@@ -78,7 +78,7 @@ function fpSeguir(jid) {
       ${fin ? "" : `<progress max="1" value="${job.progreso[1]}"></progress> `}<b>${esc(job.estado === "error" ? "El relevamiento no terminó: " + job.error : job.progreso[0])}</b>
       ${fin && res.nuevas ? `<br>${FP.sub === "SEROS" ? "Relevamientos actualizados" : "Facturas nuevas"}: ${res.nuevas.length ? esc(res.nuevas.join(", ")) : "ninguna"}.` : ""}
       ${job.avisos.map(a => `<br>${esc(a)}`).join("")}
-      ${fin && res.diagnostico ? `<br>Se guardó lo que mostró EVWEB para poder ajustar el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(res.diagnostico)}">descargar diagnóstico</a>` : " (lo descarga el administrador)"}. Mientras tanto podés cargar la factura a mano.` : ""}</div>`;
+      ${fin && res.diagnostico ? `<br>Se guardó la pantalla que vio el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(res.diagnostico)}">descargar diagnóstico</a>` : " (lo descarga el administrador)"}. ` : ""}</div>`;
     if (!fin && FP.sub === "SEROS" && !FP.factura && (fpSeguir.n = (fpSeguir.n || 0) + 1) % 8 === 0) {      // SEROS va guardando: se refresca la lista cada tanto
       const r = await api("/api/factprof/facturas?seccion=SEROS"); const cuerpo = $("#vista tbody");
       if (r.filas.length && (!cuerpo || cuerpo.querySelectorAll("tr[data-id]").length !== r.filas.length)) { FP.jobVivo = jid; return asRecargar(); }

@@ -55,7 +55,11 @@ JS_PAGOS = r"""() => {
     const n = Math.max(...g.map(f => f.length)), cols = [];
     for (let x = 0; x < n; x++) { const p = []; g.forEach(f => { if (f[x] && p[p.length - 1] !== f[x]) p.push(f[x]); }); cols.push(p.join(' | ')); }
     if (!cols.some(c => /bruto/i.test(c)) || !cols.some(c => /concepto/i.test(c))) continue;
-    const filas = [...t.querySelectorAll('tbody tr')].filter(r => r.querySelectorAll('td').length >= Math.max(5, n - 3));
+    // Filas de datos: se reconocen por lo que traen (muchas celdas, con importes y fechas), estén en esta tabla o en otra pegada a ella.
+    const plata = /^-?\$?\s?[\d.]+,\d{2}$/, esFila = r => { const c = [...r.children]; if (c.length < 12) return false;
+      const tx = c.map(x => (x.innerText || '').replace(/\s+/g, ' ').trim()); return tx.filter(x => plata.test(x)).length >= 3 && tx.some(x => /^\d+\/\d{4}$/.test(x)); };
+    let filas = [...t.querySelectorAll('tr')].filter(esFila);
+    if (!filas.length) filas = [...document.querySelectorAll('tr, [role=row]')].filter(esFila);
     return { cols, filas: filas.map(r => { const c = [...r.children]; return { c: c.map(td => (td.innerText || '').replace(/\s+/g, ' ').trim()), m: marca(c[c.length - 1]) }; }) };
   }
   return null; }"""
@@ -70,6 +74,26 @@ JS_MUESTRA = r"""() => { for (const t of document.querySelectorAll('table')) { i
       const h = td.innerHTML.replace(/\s+/g, ' ').replace(/ d="[^"]*"/g, '').trim().slice(0, 260) + ' ‖ color ' + s.color + ' fill ' + s.fill + ' stroke ' + s.stroke;
       if (!vistos.has(h) && out.length < 3) { vistos.add(h); out.push(h); } });
     return out; } return []; }"""
+
+
+RE_PLATA = re.compile(r"^-?\$?\s?[\d.]+,\d{2}$")
+
+
+def _leer_fila(c):
+    """Datos de una fila de pagos por lo que trae cada celda: el Bruto es el primer importe, el concepto (mes/año) la celda anterior,
+    y antes de eso vienen el pedido, la orden de egreso y su fecha. Devuelve None si la fila no tiene esa forma."""
+    i = next((k for k, x in enumerate(c) if RE_PLATA.match(x)), None)
+    if not i:
+        return None
+    per = re.fullmatch(r"(\d{1,2})/(\d{4})", c[i - 1])
+    if not per or not 1 <= int(per.group(1)) <= 12:
+        return None
+    antes = c[:i - 1]
+    numeros = [x for x in antes if re.fullmatch(r"\d+/\d{4}", x)]
+    fm = next((m for m in (re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", x) for x in antes) if m), None)
+    return {"bruto": c[i], "concepto": f"{int(per.group(1)):02d}/{per.group(2)}", "fecha": fm.group(0) if fm else "",
+            "pedido": numeros[0] if numeros else "", "orden": numeros[1] if len(numeros) > 1 else "",
+            "mes_orden": f"{fm.group(3)}-{int(fm.group(2)):02d}" if fm else f"{per.group(2)}-{int(per.group(1)):02d}"}
 
 
 def _sin_acentos(t):
@@ -207,22 +231,28 @@ def _elegir(page, desc, nombre, cuit):
 
 
 def _pagos(page):
-    """Tabla de pagos del prestador elegido, completa. Devuelve (columnas, filas) o (None, [])."""
-    datos = None
-    for intento in range(22):    # hasta unos 8 segundos por prestador
+    """Tabla de pagos del prestador elegido, completa. Devuelve (columnas, filas) o (None, []). Los pagos tardan en cargar: espera
+    hasta unos 20 segundos a que aparezcan filas, y corta antes si la página dice que no hay pagos."""
+    datos, visto = None, None
+    for intento in range(40):
         try:
             datos = page.evaluate(JS_PAGOS)
         except Exception:
             datos = None
         if datos:
+            visto = datos
+            if datos.get("filas"):
+                break
+        if intento >= 6 and intento % 3 == 0 and _ver(page, SIN_PAGOS):
             break
-        if intento >= 6 and _ver(page, SIN_PAGOS):
-            return None, []
-        if intento == 5:
+        if intento == 8 and not datos:
             _clic(page, r"buscar\s+pagos")
-        if intento == 12:
+        if intento == 16 and not datos:
             _clic(page, r"buscar")
-        time.sleep(0.35)
+        if intento >= 24 and visto and not _ver(page, r"(cargando|espere|buscando)"):
+            break                    # hay tabla, pasó un buen rato y sigue vacía: no tiene pagos
+        time.sleep(0.5)
+    datos = datos or visto
     if not datos:
         return None, []
     if len(datos.get("filas", [])) < 10:     # tabla corta: está entera
@@ -274,7 +304,7 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
             res["avisos"].append(f"Prestadores en la lista: {len(todos)} · de baja: {len(todos) - len(activos)} · recorridos: {len(activos)}")
             if not activos:
                 raise RuntimeError("La lista de prestadores no tiene ninguno activo.")
-            muestra = []
+            muestra, ilegibles = [], 0
             dudosas, sin_tabla, cuenta = 0, [], {"filas": 0, "no": 0, "si": 0, "viejas": 0, "con_tabla": 0}
             for n, desc in enumerate(activos):
                 m = re.match(RE_MIEMBRO, desc, re.I)
@@ -293,12 +323,6 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
                     if not res["diagnostico"]:
                         res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
                     continue
-                c_bruto = _col(cols, (r"bruto",), (r"i\. ?bruto", r"brutos", r"retenc"))
-                c_conc, c_ped = _col(cols, (r"concepto",)), _col(cols, (r"pedido",))
-                c_onro, c_ofec = _col(cols, (r"orden egreso", r"\bnro$")), _col(cols, (r"orden egreso", r"\bfecha$"))
-                if c_bruto is None or c_conc is None:
-                    res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
-                    raise RuntimeError("La tabla de pagos no trae las columnas «Bruto» y «Concepto» como se esperaba.")
                 cuenta["con_tabla"] += 1
                 if filas and not muestra:
                     try:
@@ -319,21 +343,16 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
                         if not res["diagnostico"]:
                             res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
                         continue
-                    if f["m"] != "no" or max(c_bruto, c_conc) >= len(c):
+                    if f["m"] != "no":
                         continue
-                    per = re.search(r"(\d{1,2})/(\d{4})", c[c_conc])
-                    if not per:
+                    d = _leer_fila(c)
+                    if not d:
+                        ilegibles += 1
                         continue
-                    fecha = c[c_ofec] if c_ofec is not None and c_ofec < len(c) else ""
-                    fm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", fecha)
-                    mes_orden = f"{fm.group(3)}-{int(fm.group(2)):02d}" if fm else f"{per.group(2)}-{int(per.group(1)):02d}"
-                    if desde and mes_orden < desde:
+                    if desde and d["mes_orden"] < desde:
                         cuenta["viejas"] += 1
                         continue
-                    res["filas"].append({"nombre": nombre, "codigo": codigo, "cuit": cuit, "bruto": c[c_bruto],
-                                         "concepto": f"{int(per.group(1)):02d}/{per.group(2)}", "fecha": fecha,
-                                         "pedido": c[c_ped] if c_ped is not None and c_ped < len(c) else "",
-                                         "orden": c[c_onro] if c_onro is not None and c_onro < len(c) else ""})
+                    res["filas"].append({"nombre": nombre, "codigo": codigo, "cuit": cuit, **{k: d[k] for k in ("bruto", "concepto", "fecha", "pedido", "orden")}})
                 if al_encontrar and len(res["filas"]) > antes_n:      # lo encontrado se va guardando: se ve en la app sin esperar al final
                     try:
                         al_encontrar(res["filas"][antes_n:])
@@ -342,6 +361,8 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
             pass
             res["avisos"].append(f"Prestadores con tabla de pagos: {cuenta['con_tabla']} · filas leídas: {cuenta['filas']} · con cruz roja: {cuenta['no']} "
                                  f"(de meses anteriores al pedido: {cuenta['viejas']}) · con tilde verde: {cuenta['si']}")
+            if ilegibles:
+                res["avisos"].append(f"En {ilegibles} fila(s) con cruz roja no pude leer el concepto o el Bruto: no las tomé.")
             if dudosas:
                 res["avisos"].append(f"En {dudosas} fila(s) no pude distinguir si el comprobante está presentado: no las tomé.")
             if sin_tabla:

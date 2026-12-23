@@ -131,8 +131,100 @@ JS_ESTRUCTURA = """() => { const t = [...document.querySelectorAll('table')].fin
     + ' · textos ' + JSON.stringify(txt) + ' · paginado ' + JSON.stringify(pag) + ' · selects ' + sel.join(',') + ' · después ' + sig + ' · última fila ' + ultima + ' · scripts ' + scr.join(','); }"""
 
 
-def _composicion(page, necesarias):
-    """Lee la tabla de composición completa: pide ver todo y, si igual viene por tandas, baja y pasa de página juntando las filas."""
+# Selectores de cantidad por página que ofrecen «Todas» (en EVWEB: 10 / 20 / 30 / Todas).
+JS_SELS = """() => [...document.querySelectorAll('select')].map(s => ({ id: s.id, name: s.name,
+    actual: ((s.options[s.selectedIndex] || {}).text || '').trim(), todas: (([...s.options].find(o => /^\\s*tod[ao]s?\\s*$/i.test(o.text)) || {}).text || '') }))
+  .filter(s => s.todas && /page|size|length|registros|cantidad|mostrar/i.test(s.id + ' ' + s.name))"""
+
+
+def _ver_todas(page, prefiere=None):
+    """Elige «Todas» en el selector de cantidad por página. Con varios selectores, usa el que cumple «prefiere» o el primero.
+    Devuelve True si lo dejó en «Todas»."""
+    for fr in page.frames:
+        try:
+            sels = fr.evaluate(JS_SELS)
+        except Exception:
+            continue
+        if not sels:
+            continue
+        if prefiere:
+            sels.sort(key=lambda s: 0 if re.search(prefiere, s["id"] + " " + s["name"], re.I) else 1)
+        s = sels[0]
+        if s["actual"].lower() == s["todas"].strip().lower():
+            return True
+        try:
+            fr.select_option(f'select[id="{s["id"]}"]' if s["id"] else f'select[name="{s["name"]}"]', label=s["todas"], timeout=8000)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def _composicion(page, necesarias, total=None):
+    """Composición completa de una factura. Regla: poner «Todas» en el paginador y esperar a que EVWEB recargue; se da por completa
+    cuando la suma de «Total a cobrar» coincide con el total de la factura. Si no hay «Todas», pasa de página con «>»."""
+    from .factprof import importe
+    idx, cab, filas = _tabla(page.frames, necesarias)
+    if not idx:
+        return None, None, []
+    ct, cp = _col(cab, "totalacobrar"), _col(cab, "profesional")
+
+    def completa(fs):
+        if total is None or ct is None or cp is None:
+            return False
+        return abs(sum(importe(r["c"][ct]) for r in fs if ct < len(r["c"]) and not r["c"][cp].strip().lower().startswith("total")) - total) < 0.05
+
+    if completa(filas):
+        return idx, cab, filas
+    if _ver_todas(page, r"usu|prof"):
+        cant, quieta = len(filas), 0
+        for _ in range(150):         # con cientos de filas EVWEB tarda en recargar
+            time.sleep(1)
+            i2, c2, f2 = _tabla(page.frames, necesarias)
+            if not i2:
+                continue
+            if completa(f2):
+                return i2, c2, f2
+            if len(f2) != cant:
+                cant, quieta, filas = len(f2), 0, f2
+            else:
+                quieta += 1
+                if quieta >= 30:
+                    break
+    junta = {}
+    for r in filas:
+        junta.setdefault(tuple(r["c"]), r)
+    for _ in range(600):             # sin «Todas» (o no alcanzó): página por página con «>»
+        if completa(list(junta.values())):
+            return idx, cab, list(junta.values())
+        paso = False
+        for fr in page.frames:
+            try:
+                paso = fr.evaluate(JS_SIGUIENTE) or paso
+            except Exception:
+                pass
+        if not paso:
+            break
+        nuevas = False
+        for _ in range(24):
+            time.sleep(0.5)
+            _i, _c, fs = _tabla(page.frames, necesarias)
+            antes = len(junta)
+            for r in fs:
+                junta.setdefault(tuple(r["c"]), r)
+            if len(junta) > antes:
+                nuevas = True
+                break
+        if not nuevas:
+            break
+    if completa(list(junta.values())):
+        return idx, cab, list(junta.values())
+    i3, c3, f3 = _composicion_tanteo(page, necesarias)
+    return (i3, c3, f3) if len(f3) > len(junta) else (idx, cab, list(junta.values()))
+
+
+def _composicion_tanteo(page, necesarias):
+    """Último recurso para pantallas con otro paginado: pide ver todo, baja y pasa de página juntando las filas."""
     idx, cab, filas = _tabla(page.frames, necesarias)
     if not idx:
         return None, None, []
@@ -229,6 +321,11 @@ def _abrir_detalle(page, numero):
     return False
 
 
+JS_CAMPOS = """() => { const c = [...document.querySelectorAll('input:not([type=hidden]), select, textarea')].filter(e => /obra|social|os\\b|financ|busq|filtro|periodo|fecha/i.test(e.id + ' ' + e.name + ' ' + (e.placeholder || '')));
+  return c.slice(0, 25).map(e => e.tagName[0] + ':' + e.id + (e.offsetWidth ? '' : '(oculto)') + (e.placeholder ? '[' + e.placeholder.slice(0, 30) + ']' : '')).join(' ; ')
+    + ' · botones ' + [...document.querySelectorAll('button, input[type=submit], input[type=button], a.btn')].slice(0, 12).map(e => (e.id || '') + '«' + (e.innerText || e.value || '').trim().slice(0, 14) + '»' + (e.offsetWidth ? '' : '(oculto)')).join(' ; '); }"""
+
+
 def _lista(page, codigo, progreso, res, avisar=True):
     """Abre Seguimiento de Facturas, filtra por la obra social y devuelve la tabla (idx, cab, filas)."""
     page.goto(urljoin(page.url, LISTA), timeout=60000)
@@ -254,6 +351,26 @@ def _lista(page, codigo, progreso, res, avisar=True):
             res["avisos"].append(f"La lista de obras sociales de EVWEB no tiene el código {codigo}.")
         elif avisar:
             res["avisos"].append("No encontré el campo para filtrar por obra social: leí la lista tal como la muestra EVWEB.")
+            for fr in page.frames:       # cómo está armado el buscador (solo nombres de campos), para poder ajustarlo
+                try:
+                    e_ = fr.evaluate(JS_CAMPOS)
+                    if e_:
+                        res["avisos"].append(("Campos del buscador: " + e_)[:1500])
+                except Exception:
+                    pass
+    if idx and _ver_todas(page):         # la lista también viene de a 10: se piden todas
+        cant, quieta = len(filas), 0
+        for _ in range(90):
+            time.sleep(1)
+            i2, c2, f2 = _tabla(page.frames, necesarias)
+            if not i2:
+                continue
+            if len(f2) != cant:
+                cant, quieta, idx, cab, filas = len(f2), 0, i2, c2, f2
+            else:
+                quieta += 1
+                if quieta >= (6 if cant > 10 else 15):
+                    break
     return idx, cab, filas
 
 
@@ -381,7 +498,8 @@ def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, head
                 idx, cab, filas_d = None, None, []
                 for _ in range(15):
                     time.sleep(2)
-                    idx, cab, filas_d = _composicion(page, ("profesional", "matricula", "totalacobrar"))
+                    from .factprof import importe as _imp
+                    idx, cab, filas_d = _composicion(page, ("profesional", "matricula", "totalacobrar"), _imp(f["total_cobrar"]))
                     if idx:
                         break
                 if not idx:
