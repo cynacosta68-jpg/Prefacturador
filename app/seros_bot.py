@@ -28,11 +28,18 @@ JS_MIEMBROS = r"""() => { const re = /^(.+?)\s*\((\d+\s*-\s*\d+)\)\s*-\s*CUIT\s*
 # columna («no» = cruz roja, «si» = tilde verde, «?» = no se pudo distinguir), mirando el color con que se dibuja el ícono.
 JS_PAGOS = r"""() => {
   const marca = td => { if (!td) return '?'; const h = td.innerHTML.toLowerCase(); let rojo = false, verde = false;
-    [td, ...td.querySelectorAll('*')].forEach(e => { const s = getComputedStyle(e);
-      [s.color, s.fill, s.stroke, s.backgroundColor, s.borderTopColor].forEach(v => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/.exec(v || '');
+    const dentro = [...td.querySelectorAll('*')];      // solo lo que está dibujado dentro de la celda: los bordes y el fondo de la celda no cuentan
+    (dentro.length ? dentro : [td]).forEach(e => { const s = getComputedStyle(e);
+      [s.color, s.fill, s.stroke].concat(e === td ? [] : [s.backgroundColor]).forEach(v => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/.exec(v || '');
         if (!m || m[4] === '0') return; const r = +m[1], g = +m[2], b = +m[3];
         if (r > g + 50 && r > b + 50) rojo = true; if (g > r + 25 && g > b + 15) verde = true; }); });
-    const x = /times|xmark|x-circle|cancel|close|clear|danger|highlight_off|block/.test(h), ok = /check|done|success|tick/.test(h);
+    const tx = h + ' ' + [...td.querySelectorAll('[title], [alt], [aria-label]')].map(e => (e.title || '') + ' ' + (e.alt || '') + ' ' + (e.getAttribute('aria-label') || '')).join(' ').toLowerCase();
+    const x = /times|xmark|x-circle|cancel|close|clear|danger|highlight_off|block|error|cross|remove|rojo|falta|pendiente|no present/.test(tx), ok = /check|done|success|tick|verde|presentado|completo/.test(tx) && !/no present/.test(tx);
+    const g = (td.innerText || '').trim();
+    if (!dentro.length && /^[✗✘×xX✕✖]$/.test(g)) return 'no';
+    if (!dentro.length && /^[✓✔]$/.test(g)) return 'si';
+    if (x && !ok) return 'no';                          // el nombre del ícono manda sobre el color
+    if (ok && !x) return 'si';
     if ((rojo && !verde) || (x && !ok && !verde)) return 'no';
     if ((verde && !rojo) || (ok && !x && !rojo)) return 'si';
     return '?'; };
@@ -252,7 +259,7 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True):
             res["avisos"].append(f"Prestadores en la lista: {len(todos)} · de baja: {len(todos) - len(activos)} · recorridos: {len(activos)}")
             if not activos:
                 raise RuntimeError("La lista de prestadores no tiene ninguno activo.")
-            dudosas, sin_tabla = 0, []
+            dudosas, sin_tabla, cuenta = 0, [], {"filas": 0, "no": 0, "si": 0, "viejas": 0, "con_tabla": 0}
             for n, desc in enumerate(activos):
                 m = re.match(RE_MIEMBRO, desc, re.I)
                 nombre, codigo, cuit = m.group(1).strip(), re.sub(r"\s", "", m.group(2)), m.group(3)
@@ -276,8 +283,13 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True):
                 if c_bruto is None or c_conc is None:
                     res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
                     raise RuntimeError("La tabla de pagos no trae las columnas «Bruto» y «Concepto» como se esperaba.")
+                cuenta["con_tabla"] += 1
+                if filas and not res["diagnostico"]:      # una muestra de la pantalla de pagos, para poder revisar la lectura
+                    res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-muestra-{sello}.html")
                 for f in filas:
                     c = f["c"]
+                    cuenta["filas"] += 1
+                    cuenta[f["m"]] = cuenta.get(f["m"], 0) + 1
                     if f["m"] == "?":
                         dudosas += 1
                         if not res["diagnostico"]:
@@ -292,11 +304,14 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True):
                     fm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", fecha)
                     mes_orden = f"{fm.group(3)}-{int(fm.group(2)):02d}" if fm else f"{per.group(2)}-{int(per.group(1)):02d}"
                     if desde and mes_orden < desde:
+                        cuenta["viejas"] += 1
                         continue
                     res["filas"].append({"nombre": nombre, "codigo": codigo, "cuit": cuit, "bruto": c[c_bruto],
                                          "concepto": f"{int(per.group(1)):02d}/{per.group(2)}", "fecha": fecha,
                                          "pedido": c[c_ped] if c_ped is not None and c_ped < len(c) else "",
                                          "orden": c[c_onro] if c_onro is not None and c_onro < len(c) else ""})
+            res["avisos"].append(f"Prestadores con tabla de pagos: {cuenta['con_tabla']} · filas leídas: {cuenta['filas']} · con cruz roja: {cuenta['no']} "
+                                 f"(de meses anteriores al pedido: {cuenta['viejas']}) · con tilde verde: {cuenta['si']}")
             if dudosas:
                 res["avisos"].append(f"En {dudosas} fila(s) no pude distinguir si el comprobante está presentado: no las tomé.")
             if sin_tabla:

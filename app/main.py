@@ -160,7 +160,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 26"
+VERSION = "23/12/2026 · 29"
 
 
 @app.get("/api/health")
@@ -1966,7 +1966,7 @@ def _run_relevar(jid, seccion, usuario, clave, quien, mes="", automatica=False):
             job["estado"] = "listo"
             prog("Relevamiento finalizado", 1.0)
         factprof.registrar_auto(seccion, ("No terminó: " + res["error"]) if res["error"] else
-                                (f"Facturas nuevas: {', '.join(nuevas)}" if nuevas else "Sin facturas nuevas"), automatica)
+                                (f"Facturas nuevas: {', '.join(nuevas)}" if nuevas else "Sin facturas nuevas"), automatica, job["avisos"], res["diagnostico"])
         if automatica and res["error"] and "Login fallido" in res["error"]:      # no insiste con una contraseña que EVWEB rechaza
             factprof.pausar_auto("EVWEB rechazó el usuario o la contraseña guardados. Volvé a cargarlos en Configuración.")
     except Exception as e:
@@ -1995,7 +1995,7 @@ def _run_seros(jid, usuario, clave, quien, desde="", automatica=False):
         auditar(quien["usuario"], quien["ip"], "factprof.relevar_fin", None, "seccion", "SEROS",
                 {"nuevas": g["nuevas"], "error": res["error"], "avisos": job["avisos"], "diagnostico": res["diagnostico"]})
         factprof.registrar_auto("SEROS", ("No terminó: " + res["error"]) if res["error"] else
-                                (f"Agregados: {', '.join(g['nuevas'])}" if g["nuevas"] else "Sin pagos nuevos sin comprobante"), automatica)
+                                (f"Agregados: {', '.join(g['nuevas'])}" if g["nuevas"] else "Sin pagos nuevos sin comprobante"), automatica, job["avisos"], res["diagnostico"])
         if res["error"]:
             job["error"], job["estado"] = res["error"], "error"
             if automatica and "Login fallido" in res["error"]:
@@ -2128,10 +2128,15 @@ def fp_job(id: str, u=Auth):
     return {"job": {k: job[k] for k in ("id", "estado", "progreso", "avisos", "error", "resultado")}}
 
 
+@app.get("/api/factprof/diagnosticos")
+def fp_diagnosticos(u=Admin):
+    return {"filas": factprof.diagnosticos()}
+
+
 @app.get("/api/factprof/diagnostico/{nombre}")
 def fp_diagnostico(nombre: str, u=Admin):
     """Lo que encontró el relevamiento cuando la pantalla de EVWEB no era la esperada. Solo el administrador: trae datos de la pantalla."""
-    if not re.match(r"^(lista|detalle|error)-\d{8}-\d{6}\.html$", nombre):
+    if not re.fullmatch(r"[a-z-]+-\d{8}-\d{6}\.html", nombre):
         raise HTTPException(404, "Archivo inexistente.")
     ruta = os.path.join(factprof.DIR_DIAG, nombre)
     if not os.path.isfile(ruta):

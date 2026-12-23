@@ -103,6 +103,19 @@ JS_SIGUIENTE = """() => { const vis = e => !!(e.offsetWidth || e.offsetHeight);
   if (!b || off(b)) return false; b.click(); return true; }"""
 
 
+# Paginado con números (1 2 3 …): clic en el número de página pedido, si existe.
+JS_PAGINA = """(n) => { const vis = e => !!(e.offsetWidth || e.offsetHeight);
+  const c = [...document.querySelectorAll('a, button, li, span, td')].filter(e => vis(e) && (e.innerText || '').trim() === String(n) && !e.querySelector('a, button'));
+  const b = c.find(e => /Page\\$/.test(e.getAttribute('href') || '') || e.closest('[class*=pag i], [class*=Pag], [id*=pag i], [id*=Pag], tr.pager, nav'));
+  if (!b) return false; b.click(); return true; }"""
+# Carga por tandas al desplazarse: avisa el desplazamiento a quien lo esté escuchando y aprieta «ver más» si existe.
+JS_MAS = """() => { ['scroll', 'wheel'].forEach(t => { window.dispatchEvent(new Event(t)); document.dispatchEvent(new Event(t, { bubbles: true })); });
+  document.querySelectorAll('div, section, main, tbody, table').forEach(e => { if (e.scrollHeight > e.clientHeight) e.dispatchEvent(new Event('scroll', { bubbles: true })); });
+  const vis = e => !!(e.offsetWidth || e.offsetHeight);
+  const b = [...document.querySelectorAll('a, button, span, div')].filter(vis).find(e => !e.children.length && /^(ver|mostrar|cargar)\\s+(m[aá]s|todos?|todo)\\b/i.test((e.innerText || '').trim()));
+  if (b) { b.click(); return true; } return false; }"""
+
+
 def _composicion(page, necesarias):
     """Lee la tabla de composición completa: pide ver todo y, si igual viene por tandas, baja y pasa de página juntando las filas."""
     idx, cab, filas = _tabla(page.frames, necesarias)
@@ -118,6 +131,11 @@ def _composicion(page, necesarias):
         return len(junta) > antes
 
     sumar()
+    grande = page.viewport_size
+    try:                         # con la ventana baja, la tabla necesita desplazarse y carga el resto (como en una pantalla común)
+        page.set_viewport_size({"width": 1366, "height": 520})
+    except Exception:
+        pass
     for fr in page.frames:
         try:
             if fr.evaluate(JS_VER_TODO):
@@ -125,17 +143,36 @@ def _composicion(page, necesarias):
         except Exception:
             pass
     sumar()
-    quietas = 0
-    for _ in range(80):
+    quietas, pagina = 0, 1
+    for _ in range(120):
         for fr in page.frames:
             try:
                 fr.evaluate(JS_BAJAR)
+                fr.evaluate(JS_MAS)
             except Exception:
                 pass
+        try:
+            page.mouse.move(683, 300)
+            page.mouse.wheel(0, 2500)
+            page.keyboard.press("End")
+        except Exception:
+            pass
         time.sleep(0.8)
         if sumar():
             quietas = 0
             continue
+        paso_num = False
+        for fr in page.frames:
+            try:
+                paso_num = fr.evaluate(JS_PAGINA, pagina + 1) or paso_num
+            except Exception:
+                pass
+        if paso_num:
+            pagina += 1
+            time.sleep(2.2)
+            if sumar():
+                quietas = 0
+                continue
         paso = False
         for fr in page.frames:
             try:
@@ -150,6 +187,11 @@ def _composicion(page, necesarias):
         quietas += 1
         if quietas >= 2:
             break
+    try:
+        if grande:
+            page.set_viewport_size(grande)
+    except Exception:
+        pass
     return idx, cab, list(junta.values())
 
 

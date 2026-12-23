@@ -1386,8 +1386,21 @@ def guardar_jefatura(mail):
 
 # ───────────────────────── mails ─────────────────────────
 
-def mail_configurado():
-    return bool(os.environ.get("SMTP_HOST") and (os.environ.get("SMTP_FROM") or os.environ.get("SMTP_USER")))
+def cuenta_mail(cuenta=""):
+    """Datos de la casilla de salida. cuenta="FP" usa la de Facturación a profesionales (variables FP_SMTP_*) si está cargada;
+    lo que no se indique ahí (servidor, puerto) se toma de la cuenta general."""
+    e = os.environ.get
+    if cuenta and e(f"{cuenta}_SMTP_USER"):
+        usuario = e(f"{cuenta}_SMTP_USER", "")
+        return {"host": e(f"{cuenta}_SMTP_HOST") or e("SMTP_HOST", ""), "puerto": int(e(f"{cuenta}_SMTP_PORT") or e("SMTP_PORT", "587")),
+                "usuario": usuario, "clave": e(f"{cuenta}_SMTP_PASSWORD", ""), "desde": e(f"{cuenta}_SMTP_FROM") or usuario, "propia": True}
+    return {"host": e("SMTP_HOST", ""), "puerto": int(e("SMTP_PORT", "587")), "usuario": e("SMTP_USER", ""), "clave": e("SMTP_PASSWORD", ""),
+            "desde": e("SMTP_FROM") or e("SMTP_USER", ""), "propia": False}
+
+
+def mail_configurado(cuenta=""):
+    c = cuenta_mail(cuenta)
+    return bool(c["host"] and c["desde"])
 
 
 TIPOS_MIME = {"pdf": ("application", "pdf"), "png": ("image", "png"), "jpg": ("image", "jpeg"), "jpeg": ("image", "jpeg"),
@@ -1395,11 +1408,11 @@ TIPOS_MIME = {"pdf": ("application", "pdf"), "png": ("image", "png"), "jpg": ("i
               "docx": ("application", "vnd.openxmlformats-officedocument.wordprocessingml.document")}
 
 
-def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None, adjuntos=()):
-    host, puerto = os.environ["SMTP_HOST"], int(os.environ.get("SMTP_PORT", "587"))
-    usuario, clave = os.environ.get("SMTP_USER", ""), os.environ.get("SMTP_PASSWORD", "")
+def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None, adjuntos=(), cuenta=""):
+    k = cuenta_mail(cuenta)
+    host, puerto, usuario, clave = k["host"], k["puerto"], k["usuario"], k["clave"]
     m = EmailMessage()
-    m["From"], m["To"], m["Subject"] = os.environ.get("SMTP_FROM") or usuario, ", ".join(para), asunto
+    m["From"], m["To"], m["Subject"] = k["desde"], ", ".join(para), asunto
     if cc:
         m["Cc"] = ", ".join(cc)
     m.set_content(cuerpo)
@@ -1425,7 +1438,7 @@ def _enviar(para, asunto, cuerpo, cc=(), html_cuerpo=None, adjuntos=()):
             pass
 
 
-def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=None, adjuntos=()):
+def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=None, adjuntos=(), cuenta=""):
     """Envía en segundo plano y deja constancia en as_mails. Si el correo no está configurado, queda anotado como «sin configurar»."""
     para = sorted({p.strip() for p in para if mail_valido(p)})
     if not para:
@@ -1434,11 +1447,11 @@ def enviar_mail(para, asunto, cuerpo, ref, al_terminar=None, cc=(), html_cuerpo=
 
     def tarea():
         estado, error = "enviado", ""
-        if not mail_configurado():
+        if not mail_configurado(cuenta):
             estado = "sin configurar"
         else:
             try:
-                _enviar(para, asunto, cuerpo, cc, html_cuerpo, adjuntos)
+                _enviar(para, asunto, cuerpo, cc, html_cuerpo, adjuntos, cuenta)
             except Exception as e:      # el fallo de un mail nunca interrumpe la gestión
                 estado, error = "error", explicar_error(e)
         try:

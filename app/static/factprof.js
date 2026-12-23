@@ -46,8 +46,10 @@ VISTAS.fp_relevar = async () => {
 function fpAuto(c, k) {
   const a = c.auto[k] || {}, ult = a.fecha ? `Última actualización ${esc(a.modo)}: ${asFecha(a.fecha.slice(0, 10))} ${esc(a.fecha.slice(11, 16))} · ${esc(a.texto)}` : "Todavía no se actualizó.";
   const acc = k === "SEROS" ? c.seros : c.evweb;
-  if (acc.pausa) return `<div class="aviso">La actualización diaria está en pausa: ${esc(acc.pausa)}</div><p class="suave">${ult}</p>`;
-  return `<p class="suave">${acc.usuario ? (k === "SEROS" ? "Se actualiza sola todos los días con los pagos del mes." : "Se actualiza sola todos los días con las facturas emitidas en el mes.") : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>`;
+  const det = (a.avisos || []).length || a.diag ? `<details class="suave"><summary>Detalle de la última actualización</summary>${(a.avisos || []).map(x => `<div>${esc(x)}</div>`).join("")}
+    ${a.diag ? `<div>Se guardó la pantalla que vio el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(a.diag)}">descargar diagnóstico</a>` : " (la descarga el administrador)"}.</div>` : ""}</details>` : "";
+  if (acc.pausa) return `<div class="aviso">La actualización diaria está en pausa: ${esc(acc.pausa)}</div><p class="suave">${ult}</p>${det}`;
+  return `<p class="suave">${acc.usuario ? (k === "SEROS" ? "Se actualiza sola todos los días con los pagos del mes." : "Se actualiza sola todos los días con las facturas emitidas en el mes.") : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>${det}`;
 }
 
 function fpFormRelevar() {
@@ -233,7 +235,7 @@ VISTAS.fp_present = async () => {
 VISTAS.fp_config = async () => {
   $("#subtitulo").textContent = "Datos que van en el mail de solicitud y destinos de las presentaciones.";
   const c = await fpCfg();
-  const adm = S.me.rol === "admin";
+  const adm = S.me.rol === "admin", dg = adm ? (await api("/api/factprof/diagnosticos")).filas : [];
   const acceso = (k, titulo, texto, nombre, secs) => { const x = c[k]; return `<div class="tarjeta"><h3>${titulo}</h3><p class="suave">${texto} La contraseña se guarda cifrada y no se muestra a nadie.</p>
       ${x.pausa ? `<div class="aviso">En pausa: ${esc(x.pausa)}</div>` : ""}
       <p>${x.usuario ? `<span class="et ok">Activa</span> Usuario guardado: <b>${esc(x.usuario)}</b>` : `<span class="et avi">No activa</span> No hay usuario guardado.`}</p>
@@ -241,8 +243,13 @@ VISTAS.fp_config = async () => {
       ${adm ? `<form class="asEnLinea fAcc" data-sis="${k}" novalidate><label>Usuario de ${nombre}<input name="usuario" autocomplete="off" maxlength="80" value="${esc(x.usuario)}" required></label>
         <label>Contraseña de ${nombre}<input type="password" name="clave" autocomplete="new-password" maxlength="200" required></label><button class="btn primario">Guardar y activar</button>
         ${x.usuario ? `<button type="button" class="btn peligro" data-accb="${k}">Desactivar y borrar</button>` : ""}<p class="error" role="alert"></p></form>` : `<p class="suave">La activa o desactiva el administrador.</p>`}</div>`; };
-  $("#vista").innerHTML = acceso("evweb", "Actualización diaria desde EVWEB", "Con un usuario de EVWEB guardado, todos los días el sistema busca las facturas emitidas en el mes de MEDIFE, SWISS MEDICAL y OSDE y agrega las nuevas con su composición.", "EVWEB", ["MEDIFE", "SWISS", "OSDE"])
+  $("#vista").innerHTML = `<div class="tarjeta"><h3>Casilla de salida de los mails</h3>
+      <p>${c.mail_configurado ? `Las solicitudes de factura y las presentaciones salen desde <b>${esc(c.mail_desde)}</b>${c.mail_propio ? "" : " (la misma casilla de Atención al socio)"}.` : `<span class="et mal">Sin configurar</span> No hay casilla de salida: no se pueden solicitar facturas ni enviar presentaciones.`}</p>
+      <p class="suave">Se cambia en Easypanel, en las variables del servicio: FP_SMTP_USER, FP_SMTP_PASSWORD y, si hace falta, FP_SMTP_FROM, FP_SMTP_HOST y FP_SMTP_PORT. Por seguridad, la contraseña de la casilla no se carga desde la app.</p></div>` + acceso("evweb", "Actualización diaria desde EVWEB", "Con un usuario de EVWEB guardado, todos los días el sistema busca las facturas emitidas en el mes de MEDIFE, SWISS MEDICAL y OSDE y agrega las nuevas con su composición.", "EVWEB", ["MEDIFE", "SWISS", "OSDE"])
     + acceso("seros", "Actualización diaria desde la extranet de SEROS", "Con un usuario de la extranet del ISSyS guardado, todos los días el sistema recorre los prestadores que no están de baja y agrega los pagos del mes que todavía no tienen comprobante presentado.", "la extranet", ["SEROS"]) + `
+    ${adm ? `<div class="tarjeta"><h3>Pantallas guardadas por los relevamientos</h3>
+      <p class="suave">Cuando un relevamiento no puede leer bien una pantalla de EVWEB o de la extranet, guarda lo que vio. Sirven para ajustar el relevamiento; traen datos reales, así que las descarga solo el administrador.</p>
+      ${dg.length ? dg.map(x => `<div><a href="/api/factprof/diagnostico/${esc(x.nombre)}">${esc(x.nombre)}</a> <span class="suave">· ${asFecha(x.fecha.slice(0, 10))} ${esc(x.fecha.slice(11))} · ${x.kb} KB</span></div>`).join("") : `<p class="suave">No hay ninguna guardada.</p>`}</div>` : ""}
     <div class="tarjeta"><h3>Factura de crédito electrónica (FCE)</h3>
       <p class="suave">Para MEDIFE, SWISS MEDICAL y OSDE se pide FCE cuando el total a emitir llega a este monto; por debajo, factura electrónica. SEROS siempre pide factura electrónica. El monto se actualiza en abril de cada año.</p>
       <form id="fTope" class="asEnLinea"><label>Monto a partir del cual corresponde FCE<input name="tope_fce" inputmode="decimal" value="${esc(Number(c.tope_fce).toLocaleString("es-AR", { minimumFractionDigits: 2 }))}" required></label><button class="btn primario">Guardar</button></form></div>

@@ -184,8 +184,19 @@ def pausar_auto(motivo, sistema="evweb"):
     _poner(**{f"{sistema}__pausa": _txt(motivo, 200)})
 
 
-def registrar_auto(seccion, texto, automatica):
-    _poner(**{f"auto__{seccion}__fecha": ahora_txt(), f"auto__{seccion}__texto": _txt(texto, 300), f"auto__{seccion}__modo": "automática" if automatica else "manual"})
+def registrar_auto(seccion, texto, automatica, avisos=(), diagnostico=""):
+    _poner(**{f"auto__{seccion}__fecha": ahora_txt(), f"auto__{seccion}__texto": _txt(texto, 300), f"auto__{seccion}__modo": "automática" if automatica else "manual",
+              f"auto__{seccion}__avisos": "\n".join(str(a)[:400] for a in list(avisos)[:12]), f"auto__{seccion}__diag": str(diagnostico or "")[:80]})
+
+
+def diagnosticos():
+    """Últimas pantallas guardadas por los relevamientos, de la más nueva a la más vieja."""
+    try:
+        nombres = [n for n in os.listdir(DIR_DIAG) if re.fullmatch(r"[a-z-]+-\d{8}-\d{6}\.html", n)]
+    except OSError:
+        return []
+    nombres.sort(key=lambda n: n[-20:], reverse=True)
+    return [{"nombre": n, "fecha": f"{n[-20:-16]}-{n[-16:-14]}-{n[-14:-12]} {n[-11:-9]}:{n[-9:-7]}", "kb": round(os.path.getsize(os.path.join(DIR_DIAG, n)) / 1024)} for n in nombres[:15]]
 
 
 def auto_hecha_hoy(sistema="evweb"):
@@ -201,8 +212,9 @@ def config():
     return {"evweb": {"usuario": v.get("evweb.usuario", ""), "pausa": v.get("evweb.pausa", "")},
             "seros": {"usuario": v.get("seros.usuario", ""), "pausa": v.get("seros.pausa", "")},
             "descartadas": {k: sorted(descartadas(k)) for k in SECCIONES},
-            "auto": {k: {"fecha": v.get(f"auto.{k}.fecha", ""), "texto": v.get(f"auto.{k}.texto", ""), "modo": v.get(f"auto.{k}.modo", "")} for k in AUTOMATICAS + ("SEROS",)},
-            "tope_fce": float(v.get("tope_fce") or TOPE_FCE_INICIAL), "mail_configurado": atencion.mail_configurado(),
+            "auto": {k: {"fecha": v.get(f"auto.{k}.fecha", ""), "texto": v.get(f"auto.{k}.texto", ""), "modo": v.get(f"auto.{k}.modo", ""),
+                         "avisos": [a for a in v.get(f"auto.{k}.avisos", "").split("\n") if a], "diag": v.get(f"auto.{k}.diag", "")} for k in AUTOMATICAS + ("SEROS",)},
+            "tope_fce": float(v.get("tope_fce") or TOPE_FCE_INICIAL), "mail_configurado": atencion.mail_configurado("FP"), "mail_desde": atencion.cuenta_mail("FP")["desde"], "mail_propio": atencion.cuenta_mail("FP")["propia"],
             "secciones": {k: {"nombre": s["nombre"], "codigo": s["codigo"], "presentacion": s["presentacion"], "portal": s["portal"], "fce": s["fce"],
                               **{campo: v.get(f"{k}.{campo}", "") for campo in CAMPOS_SEC}} for k, s in SECCIONES.items()}}
 
@@ -490,7 +502,7 @@ def solicitar(ids, tipo, usuario, url_base):
         raise ValueError("Se pueden solicitar hasta 500 por vez.")
     if tipo not in ("", FCE, FVE):
         raise ValueError("Tipo de comprobante inválido.")
-    if not atencion.mail_configurado():
+    if not atencion.mail_configurado("FP"):
         raise ValueError("El envío de mails no está configurado: no se pueden solicitar facturas.")
     cfg = config()
     hechas, sin_mail, envios = [], [], []
@@ -526,7 +538,7 @@ def solicitar(ids, tipo, usuario, url_base):
         enlace = f"{url_base.rstrip('/')}/factura/{token}"
         atencion.enviar_mail([mail], asunto, "\n\n".join(parrafos + ["Responder y adjuntar factura: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]),
                              f"{f['numero']} · {i['matricula']}", al_terminar=lambda estado, _i=iid: _mail_estado(_i, estado),
-                             html_cuerpo=_html(parrafos, ("Responder y adjuntar factura", enlace)))
+                             html_cuerpo=_html(parrafos, ("Responder y adjuntar factura", enlace)), cuenta="FP")
     return {"solicitadas": len(hechas), "sin_mail": sin_mail}
 
 
@@ -695,7 +707,7 @@ def _pres_estado(pid, estado):
 
 def presentar_mail(ids, destinos, usuario):
     """SWISS, OSDE y SEROS: arma el ZIP con los comprobantes tildados, lo envía a los mails elegidos y completa las filas."""
-    if not atencion.mail_configurado():
+    if not atencion.mail_configurado("FP"):
         raise ValueError("El envío de mails no está configurado: no se puede enviar la presentación.")
     cfg = config()
     with db.tx() as c:
@@ -720,7 +732,7 @@ def presentar_mail(ids, destinos, usuario):
     parrafos = ["Estimados:", f"Adjuntamos {len(items)} comprobante(s) de profesionales del Colegio Médico del Sur del Chubut correspondientes a {nombre}, "
                               f"factura(s) {', '.join(facturas)}, por un total de {_pesos(total)}.", f"Código de presentación: {codigo}"]
     atencion.enviar_mail(destinos, f"Presentación de comprobantes {codigo} · {nombre}", "\n\n".join(parrafos + ["Facturación · Colegio Médico del Sur del Chubut"]), codigo,
-                         al_terminar=lambda estado: _pres_estado(pid, estado), html_cuerpo=_html(parrafos), adjuntos=[(f"{codigo}_{seccion}.zip", contenido)])
+                         al_terminar=lambda estado: _pres_estado(pid, estado), html_cuerpo=_html(parrafos), adjuntos=[(f"{codigo}_{seccion}.zip", contenido)], cuenta="FP")
     return {"codigo": codigo, "cantidad": len(items), "destinos": destinos, "seccion": seccion}
 
 
