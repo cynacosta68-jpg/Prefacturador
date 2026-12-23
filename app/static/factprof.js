@@ -301,7 +301,7 @@ VISTAS.fp_present = async () => {
   $("#vista").innerHTML = tabla([{ k: "codigo", t: "Código" }, { k: "seccion", t: "Obra social", f: p => esc(FP.cfg.secciones[p.seccion].nombre) }, { k: "fecha", t: "Fecha", f: p => asFecha(p.fecha) }, { k: "usuario", t: "Presentó" },
     { k: "facturas", t: "Factura de origen", f: p => esc(p.facturas.join(", ") || "—") },
     { k: "comprobantes", t: "Comprobante del profesional", f: p => p.comprobantes.length ? `<ul class="presDet">${p.comprobantes.slice(0, 4).map(x => `<li>${esc(x.comprobante || "Sin datos del comprobante")} · ${esc(x.profesional)}</li>`).join("")}</ul>${p.comprobantes.length > 4 ? `<button class="btn mini" data-pres="${p.id}">Ver los ${p.comprobantes.length}</button>` : ""}` : "—" },
-    { k: "cantidad", t: "Comprobantes", num: true }, { k: "total", t: "Total", num: true, f: p => pesos(p.total) }, { k: "destino", t: "Destino", f: p => esc(p.lote ? "Portal · lote " + p.lote : p.destino) },
+    { k: "cantidad", t: "Comprobantes", num: true }, { k: "total", t: "Total", num: true, f: p => pesos(p.total) }, { k: "lote", t: "Lote", f: p => esc(p.lote || "—") }, { k: "destino", t: "Destino", f: p => esc(p.lote ? "Portal" : p.destino) },
     { k: "mail_estado", t: "Mail", f: p => p.lote ? "—" : p.mail_estado === "enviado" ? `<span class="et ok">Enviado</span>` : p.mail_estado === "enviando" ? `<span class="et info">Enviando</span>` : `<span class="et mal">No salió</span>` }],
   r.filas, { vacio: "Todavía no hay presentaciones." });
   $$("[data-pres]").forEach(b => b.onclick = () => { const p = r.filas.find(x => x.id === +b.dataset.pres);
