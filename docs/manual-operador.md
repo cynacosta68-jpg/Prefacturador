@@ -690,3 +690,27 @@ Se cuentan en días hábiles. Al día sin cerrarse el ticket figura «Por vencer
   retiro. Podés tildar una o varias filas (o «Tildar todas») y usar **Registrar retiro**: pide la fecha, y el nombre y el mail de quien
   retira, que son obligatorios. Las cerradas quedan en «Historial de devoluciones» con la constancia de cuándo y quién retiró.
 
+
+
+## Facturación a profesionales
+
+Sirve para conseguir y presentar las facturas individuales que MEDIFE, SWISS MEDICAL, OSDE y SEROS exigen a cada profesional para pagar.
+
+1. **Relevar.** En cada obra social, «Iniciar relevamiento» entra a EVWEB con el usuario del referente (no se guarda), trae las facturas
+   que todavía no estén cargadas y su composición por profesional. También se puede «Cargar a mano» pegando la tabla «Detalles de importes
+   facturado por profesional». SEROS por ahora se carga a mano, con el Bruto en «Total a cobrar». El sistema avisa si la suma de la
+   composición no coincide con el total de la factura.
+   El relevamiento trae las facturas **emitidas en el mes** (se puede elegir otro mes al iniciarlo). Si el administrador guarda un usuario
+   de EVWEB en Configuración, el sistema **se actualiza solo todos los días** y agrega las facturas nuevas; en cada obra social se ve
+   cuándo fue la última actualización y qué trajo.
+2. **Solicitar.** Con doble clic en una factura se ve su composición. Tildás las filas y usás «Solicitar factura individual»: a cada
+   profesional le llega un mail con el tipo de comprobante, los datos de la obra social, sus importes, el concepto y el botón «Responder y
+   adjuntar factura». Tiene 2 días hábiles; pasado ese plazo la fila se marca «Sin respuesta» y se puede re-solicitar. Los que no tienen
+   mail en el Padrón de profesionales no se solicitan: cargales el mail o adjuntá vos la factura.
+3. **Confeccionada.** Cuando el profesional adjunta su factura desde el mail, o la adjunta el analista, la fila pasa a Confeccionada. El
+   comprobante es obligatorio en todos los casos.
+4. **Presentar.** MEDIFE: «Subir al portal» abre el portal; después se carga el número de lote y las filas quedan Completadas. SWISS
+   MEDICAL, OSDE y SEROS: «Zipear y enviar» arma el ZIP, lo manda a los mails que elijas y genera el código de presentación.
+
+Con «Ver» en cada fila está la trazabilidad completa y los comprobantes. En **Configuración** se cargan el monto a partir del cual
+corresponde factura de crédito electrónica y, por obra social, el CUIT, la condición fiscal, la razón social y los mails de destino.
