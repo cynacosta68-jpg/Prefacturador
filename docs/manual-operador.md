@@ -730,3 +730,7 @@ Al adjuntar una factura en PDF (la cargue el analista o la envíe el profesional
 4. Si **no corresponde**: indicá el porqué, adjuntá la documentación si hace falta (es opcional) y usá «Reclamar». Sale un mail a MEDIFE con los adjuntos y la partida pasa a **Reclamado**. Cuando MEDIFE responde: «aceptó el reclamo» finaliza la gestión; «lo rechazó» deja el débito firme y habilita la nota de crédito.
 5. Si **corresponde**: «Solicitar NC» manda al profesional el mismo mensaje de la solicitud de factura, pero por una nota de crédito (**NC solicitada**). Cuando la adjunta, pasa a **NC recibida**.
 6. Con la NC adjunta se habilita «Ir al portal de MEDIFE». Una vez presentada, «Enviada» deja la gestión **Finalizada**.
+
+## Facturación a profesionales · presentación por mail (SWISS, OSDE, SEROS)
+
+«Enviar a la obra social» ya no adjunta un ZIP: el mail lleva el período, el código de presentación y un botón «Ver y descargar comprobantes». Ese enlace abre una página con la lista de profesionales y cada comprobante para descargar uno a uno. El enlace vale 60 días, solo muestra los comprobantes de esa presentación y cada descarga queda en la auditoría. En «Presentaciones» se ve la factura de origen de la obra social y el comprobante de cada profesional.
