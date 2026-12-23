@@ -395,6 +395,81 @@ def _vencida(i, fer, ahora):
         atencion.habiles(datetime.strptime(i["solicitada"], "%Y-%m-%d %H:%M:%S"), ahora, fer) > PLAZO_HABILES * 86400
 
 
+def panel(dias=1, seccion=""):
+    """Panel de resumen: estado por obra social, novedades recibidas en el período y pendientes de acción."""
+    dias = dias if dias in (1, 7, 31) else 1
+    seccion = _sec(seccion) if seccion else ""
+    fer, ahora, v = atencion.feriados(), datetime.now(), _valores()
+    desde = (ahora - timedelta(days=dias - 1)).strftime("%Y-%m-%d 00:00:00")
+    hoy = ahora.strftime("%Y-%m-%d 00:00:00")
+    per = lambda r: f"{_dma(r['periodo_desde'])} al {_dma(r['periodo_hasta'])}" if r.get("periodo_desde") and r.get("periodo_hasta") else ""
+    facts = db.q("SELECT id, seccion, numero, total_cobrar, periodo_desde, periodo_hasta, creado, origen FROM fp_facturas")
+    por_f = {f["id"]: f for f in facts}
+    its = db.q("SELECT id, factura_id, estado, total, solicitada, mail_estado FROM fp_items")
+    suma = {}
+    for i in its:
+        suma[i["factura_id"]] = suma.get(i["factura_id"], 0) + i["total"]
+    obras = []
+    for k, s in SECCIONES.items():
+        mias = [i for i in its if por_f[i["factura_id"]]["seccion"] == k and i["total"] > 0]
+        est = {e: sum(1 for i in mias if i["estado"] == e) for e in ESTADOS}
+        alertas = []
+        venc = sum(1 for i in mias if _vencida(i, fer, ahora))
+        nomail = sum(1 for i in mias if i["estado"] == "Solicitada" and i["mail_estado"] not in (None, "", "enviado", "enviando"))
+        nocuadra = sum(1 for f in facts if f["seccion"] == k and abs(suma.get(f["id"], 0) - f["total_cobrar"]) >= 0.05)
+        if venc:
+            alertas.append(f"{venc} sin respuesta")
+        if nomail:
+            alertas.append(f"{nomail} mail no salió" if nomail == 1 else f"{nomail} mails no salieron")
+        if nocuadra:
+            alertas.append(f"{nocuadra} no cuadra" if nocuadra == 1 else f"{nocuadra} no cuadran")
+        obras.append({"seccion": k, "nombre": s["nombre"], "estados": est, "filas": len(mias), "vencidas": venc,
+                      "avance": round(sum(AVANCE[i["estado"]] for i in mias) / len(mias)) if mias else 0,
+                      "total": round(sum(i["total"] for i in mias), 2), "falta": round(sum(i["total"] for i in mias if i["estado"] in ("Pendiente", "Solicitada")), 2),
+                      "alertas": alertas, "relevamiento": {"fecha": v.get(f"auto.{k}.fecha", ""), "texto": v.get(f"auto.{k}.texto", "")}})
+    # Novedades: lo que fue entrando, de lo más nuevo a lo más viejo.
+    nov = []
+    for a in db.q("SELECT a.fecha, a.origen, a.tipo, a.letra, a.pto_venta, a.nro_comp, i.profesional, i.total, f.seccion, f.numero, f.periodo_desde, f.periodo_hasta "
+                  "FROM fp_archivos a JOIN fp_items i ON i.id=a.item_id JOIN fp_facturas f ON f.id=i.factura_id WHERE a.fecha>=?", (desde,)):
+        nov.append({"fecha": a["fecha"], "seccion": a["seccion"], "novedad": "Factura recibida por mail" if a["origen"] == "mail" else "Factura cargada por el analista",
+                    "detalle": _comp_txt(a), "profesional": a["profesional"], "factura": a["numero"], "periodo": per(a), "importe": a["total"]})
+    if db.q1("SELECT 1 AS x FROM sqlite_master WHERE name='fp_nc_archivos'"):
+        for a in db.q("SELECT a.fecha, a.tipo, a.pto_venta, a.nro_comp, n.importe, i.profesional, f.seccion, f.numero, f.periodo_desde, f.periodo_hasta FROM fp_nc_archivos a "
+                      "JOIN fp_nc n ON n.id=a.nc_id JOIN fp_items i ON i.id=n.item_id JOIN fp_facturas f ON f.id=n.factura_id WHERE a.clase='nc' AND a.fecha>=?", (desde,)):
+            nov.append({"fecha": a["fecha"], "seccion": a["seccion"], "novedad": "Nota de crédito recibida", "detalle": f"NC {a['pto_venta']}-{a['nro_comp']}" if a["nro_comp"] else "",
+                        "profesional": a["profesional"], "factura": a["numero"], "periodo": per(a), "importe": a["importe"] or 0})
+    for f in facts:
+        if (f["creado"] or "") >= desde:
+            nov.append({"fecha": f["creado"], "seccion": f["seccion"], "novedad": ("Relevamiento: " if f["origen"] == "bot" else "Carga manual: ") + ("pagos nuevos" if f["seccion"] == "SEROS" else "factura nueva"),
+                        "detalle": "", "profesional": "", "factura": f["numero"], "periodo": per(f), "importe": f["total_cobrar"]})
+    pres = {p["codigo"]: p for p in db.q("SELECT id, codigo, seccion, total FROM fp_presentaciones")}
+    for d in db.q("SELECT substr(fecha,1,10) AS dia, MAX(fecha) AS fecha, entidad_id AS codigo, COUNT(*) AS n FROM auditoria WHERE accion='factprof.presentacion.descarga' AND fecha>=? "
+                  "GROUP BY dia, entidad_id", (desde,)):
+        p = pres.get(d["codigo"])
+        if p:
+            r = db.q1("SELECT MIN(f.numero) AS numero, MIN(f.periodo_desde) AS periodo_desde, MAX(f.periodo_hasta) AS periodo_hasta FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE i.presentacion_id=?", (p["id"],)) or {}
+            nov.append({"fecha": d["fecha"], "seccion": p["seccion"], "novedad": f"La obra social descargó {d['n']} " + ("comprobante" if d["n"] == 1 else "comprobantes"),
+                        "detalle": f"Presentación {d['codigo']}", "profesional": "", "factura": r.get("numero") or "", "periodo": per(r), "importe": p["total"]})
+    nov.sort(key=lambda n: n["fecha"], reverse=True)
+    de_hoy = sum(1 for n in nov if n["fecha"] >= hoy) if dias > 1 else len(nov)
+    por_os = {k: sum(1 for n in nov if n["seccion"] == k) for k in SECCIONES}
+    if seccion:
+        nov = [n for n in nov if n["seccion"] == seccion]
+    # Pendientes de acción.
+    conf = {o["seccion"]: o["estados"]["Confeccionada"] for o in obras}
+    ncs = db.q("SELECT estado, COUNT(*) AS n FROM fp_nc GROUP BY estado") if db.q1("SELECT 1 AS x FROM sqlite_master WHERE name='fp_nc'") else []
+    nc = {r["estado"]: r["n"] for r in ncs}
+    tot = lambda campo: sum(o[campo] for o in obras)
+    filas = sum(o["filas"] for o in obras)
+    return {"obras": obras, "novedades": nov[:300], "novedades_por_os": por_os, "dias": dias, "seccion": seccion,
+            "indicadores": {"novedades_hoy": de_hoy, "pendientes": sum(o["estados"]["Pendiente"] for o in obras), "sin_respuesta": tot("vencidas"),
+                            "para_presentar": sum(conf.values()), "falta": round(tot("falta"), 2), "total": round(tot("total"), 2),
+                            "avance": round(sum(o["avance"] * o["filas"] for o in obras) / filas) if filas else 0},
+            "totales": {e: sum(o["estados"][e] for o in obras) for e in ESTADOS},
+            "pendientes": {"para_presentar": {SECCIONES[k]["nombre"]: n for k, n in conf.items() if n}, "para_resolicitar": {o["nombre"]: o["vencidas"] for o in obras if o["vencidas"]},
+                           "nc": {"por_analizar": nc.get("Solicitado", 0), "reclamos": nc.get("Reclamado", 0), "sin_presentar": nc.get("NC recibida", 0)}}}
+
+
 def listar_facturas(seccion):
     s = _sec(seccion)
     fer, ahora = atencion.feriados(), datetime.now()

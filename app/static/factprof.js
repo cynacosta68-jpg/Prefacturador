@@ -1,7 +1,7 @@
 "use strict";
 /* Facturación a profesionales. Usa los ayudantes de app.js y atencion.js; todo texto de datos pasa por esc(). */
 
-const FP_SECCIONES = [["fp_relevar", "Relevar y seguimiento"], ["fp_present", "Presentaciones"], ["fp_nc", "Notas de crédito"], ["fp_config", "Configuración"]];
+const FP_SECCIONES = [["fp_panel", "Panel"], ["fp_relevar", "Relevar y seguimiento"], ["fp_present", "Presentaciones"], ["fp_nc", "Notas de crédito"], ["fp_config", "Configuración"]];
 const FP = { sub: "MEDIFE", factura: null, sel: new Set(), cfg: null, poll: null, ncFactura: null, q: "", est: "", ord: null };
 const FP_TIPOS = ["Factura de crédito electrónica (FCE)", "Factura electrónica"];
 const fpEstado = i => `<span class="et ${{ Pendiente: "avi", Solicitada: "info", Confeccionada: "info", Completada: "ok" }[i.estado]}">${esc(i.estado)}</span>`
@@ -9,6 +9,42 @@ const fpEstado = i => `<span class="et ${{ Pendiente: "avi", Solicitada: "info",
 const FP_RE_NUM = new RegExp("^[%$\\s-]*[\\d.]+(,\\d+)?$"), FP_RE_SIGNOS = new RegExp("[%$\\s.]", "g");
 const fpAvance = n => `<span class="fpAv"><progress max="100" value="${n}"></progress><b>${n}%</b></span>`;
 const fpCfg = async () => (FP.cfg = await api("/api/factprof/config"));
+
+VISTAS.fp_panel = async () => {
+  $("#subtitulo").textContent = "Estado de cada obra social y novedades recibidas.";
+  FP.pan = FP.pan || { dias: 1, seccion: "" };
+  const p = await api("/api/factprof/panel?" + qs(FP.pan)), ind = p.indicadores, E = ["Pendiente", "Solicitada", "Confeccionada", "Completada"];
+  let visto = ""; try { visto = localStorage.getItem("fpPanelVisto") || ""; } catch (e) { /* sin almacenamiento */ }
+  const tile = (rot, val, pie, clase = "") => `<div class="asTile ${clase}"><span>${esc(rot)}</span><b>${val}</b><small>${esc(pie)}</small></div>`;
+  const chip = (attr, val, txt, activo) => `<button class="btn mini ${activo ? "primario" : ""}" ${attr}="${esc(val)}">${esc(txt)}</button>`;
+  await fpCfg();
+  const barra = o => { const t = E.reduce((a, e) => a + o.estados[e], 0); let x = 0;
+    return `<svg class="fpSeg" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="${E.map(e => e + " " + o.estados[e]).join(", ")}">${t ? E.map((e, n) => { const w = o.estados[e] / t * 100, r = `<rect class="e${n}" x="${x.toFixed(2)}" y="0" width="${w.toFixed(2)}" height="6"></rect>`; x += w; return r; }).join("") : `<rect class="e0" x="0" y="0" width="100" height="6"></rect>`}</svg>
+      <small>${E.map(e => o.estados[e]).join(" · ")}</small>`; };
+  $("#vista").innerHTML = `<div class="asTiles">
+      ${tile("Novedades de hoy", ind.novedades_hoy, "Comprobantes y facturas que entraron")}${tile("Listas para presentar", ind.para_presentar, "Con comprobante, sin presentar")}
+      ${tile("Solicitudes sin respuesta", ind.sin_respuesta, "Hace más de 2 días hábiles", ind.sin_respuesta ? "mal" : "")}
+      ${tile("Falta recibir", pesos(ind.falta), "De " + pesos(ind.total) + " a facturar")}${tile("Avance general", ind.avance + "%", "Comprobantes completados")}</div>
+    <div class="tarjeta fpPanT"><h3>Estado por obra social</h3>
+      <div class="fpLey">${E.map((e, n) => `<span><i class="e${n}"></i>${e}</span>`).join("")}</div>
+      ${tabla([{ k: "nombre", t: "Obra social", f: o => `<b>${esc(o.nombre)}</b>` }, { k: "estados", t: "Estados", f: barra },
+        { k: "total", t: "A facturar", num: true, f: o => pesos(o.total) }, { k: "falta", t: "Falta recibir", num: true, f: o => `<b>${pesos(o.falta)}</b>` },
+        { k: "alertas", t: "Alertas", f: o => o.alertas.map(a => `<span class="et mal">${esc(a)}</span>`).join(" ") || "—" },
+        { k: "relevamiento", t: "Último relevamiento", f: o => o.relevamiento.fecha ? `${asFecha(o.relevamiento.fecha)}${o.relevamiento.texto ? `<small>${esc(o.relevamiento.texto)}</small>` : ""}` : "—" },
+        { k: "nov", t: "Novedades", num: true, f: o => p.novedades_por_os[o.seccion] ? `<span class="et ok">${p.novedades_por_os[o.seccion]}</span>` : "—" }],
+      p.obras.map(o => ({ ...o, id: o.seccion })))}</div>
+    <div class="tarjeta fpPanT" id="fpNov"><h3>Novedades recibidas</h3>
+        <div class="barra">${chip("data-pos", "", "Todas", !FP.pan.seccion)}${p.obras.map(o => chip("data-pos", o.seccion, o.nombre.split(" ")[0], FP.pan.seccion === o.seccion)).join("")}
+          <span class="fpSep"></span>${[[1, "Hoy"], [7, "7 días"], [31, "Mes"]].map(([d, t]) => chip("data-pdias", d, t, FP.pan.dias === d)).join("")}</div>
+        ${tabla([{ k: "fecha", t: FP.pan.dias === 1 ? "Hora" : "Fecha", f: n => `${n.fecha > visto && visto ? `<span class="fpNuevo" title="Nuevo desde tu última visita"></span>` : ""}${FP.pan.dias === 1 ? esc(n.fecha.slice(11, 16)) : asFecha(n.fecha)}` }, { k: "seccion", t: "Obra social", f: n => `<b>${esc(FP.cfg.secciones[n.seccion].nombre)}</b>` },
+          { k: "novedad", t: "Novedad", f: n => `${esc(n.novedad)}${n.detalle ? `<small>${esc(n.detalle)}</small>` : ""}` }, { k: "profesional", t: "Profesional", f: n => esc(n.profesional || "—") },
+          { k: "factura", t: "Factura de origen", f: n => esc(n.factura || "—") }, { k: "periodo", t: "Período", f: n => esc(n.periodo || "—") }, { k: "importe", t: "Importe", num: true, f: n => pesos(n.importe) }],
+        p.novedades.map((n, i) => ({ ...n, id: i })), { vacio: "No hubo novedades en el período elegido." })}</div>`;
+  $$("#vista .fpPanT tbody tr").forEach(tr => { if (FP.cfg.secciones[tr.dataset.id]) { tr.classList.add("clic"); tr.onclick = () => { FP.sub = tr.dataset.id; FP.factura = null; abrir(null, "fp_relevar"); }; } });
+  $$("[data-pos]").forEach(b => b.onclick = () => { FP.pan.seccion = b.dataset.pos; asRecargar(); });
+  $$("[data-pdias]").forEach(b => b.onclick = () => { FP.pan.dias = +b.dataset.pdias; asRecargar(); });
+  try { localStorage.setItem("fpPanelVisto", new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace("T", " ")); } catch (e) { /* sin almacenamiento */ }
+};
 
 VISTAS.fp_relevar = async () => {
   $("#subtitulo").textContent = "Facturas individuales de los profesionales que cada obra social exige para pagar.";

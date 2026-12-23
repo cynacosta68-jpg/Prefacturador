@@ -170,7 +170,7 @@ async function iniciar() {
   $$("#tarjetasMenu button").forEach(b => b.onclick = () => {
     if (b.dataset.menu === "prefact") { S.inicioVista = "prefact"; iniciar(); }
     else if (b.dataset.menu === "atencion") abrir(null, "as_panel");
-    else if (b.dataset.menu === "factprof") { FP.factura = null; abrir(null, "fp_relevar"); }
+    else if (b.dataset.menu === "factprof") { FP.factura = null; abrir(null, "fp_panel"); }
     else toast("Seguimiento de tareas: próximamente…");
   });
   api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span><span><b>${miles(p.novedades.length)}</b>novedades</span>`; }).catch(() => {});
@@ -223,7 +223,7 @@ async function contadores() {
 
 function ir(sec) {
   if (S.modo === "atencion") { if (!asVisibles().some(([id]) => id === sec)) sec = "as_panel"; }
-  else if (S.modo === "factprof") { if (!FP_SECCIONES.some(([id]) => id === sec)) sec = "fp_relevar"; }
+  else if (S.modo === "factprof") { if (!FP_SECCIONES.some(([id]) => id === sec)) sec = "fp_panel"; }
   else if (S.os ? !SECCIONES.some(s => s[0] === sec) : !(sec in GLOBALES && (sec === "financiadores" || S.me.rol === "admin"))) sec = S.os ? "padron" : "financiadores";
   S.sec = sec;
   S.sel = new Set(); S.pagina = 0; S.filtros = {};

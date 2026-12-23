@@ -162,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 51"
+VERSION = "23/12/2026 · 52"
 
 
 @app.get("/api/health")
@@ -1898,6 +1898,11 @@ async def fp_config_guardar(request: Request, u=Auth):
 @app.get("/api/factprof/resumen")
 def fp_resumen(u=Auth):
     return factprof.resumen()
+
+
+@app.get("/api/factprof/panel")
+def fp_panel(dias: int = 1, seccion: str = "", u=Auth):
+    return factprof.panel(dias, seccion)
 
 
 @app.get("/api/factprof/facturas")
