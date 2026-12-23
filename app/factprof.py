@@ -71,6 +71,10 @@ def preparar():
             if s.strip():
                 c.execute(s)
         c.execute("INSERT OR IGNORE INTO fp_config(clave, valor) VALUES ('tope_fce', ?)", (TOPE_FCE_INICIAL,))
+        tiene = {r[1] for r in c.execute("PRAGMA table_info(fp_archivos)")}
+        for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura"):       # datos leídos del comprobante
+            if col not in tiene:
+                c.execute(f"ALTER TABLE fp_archivos ADD COLUMN {col} TEXT")
 
 
 # ───────────────────────── utilidades ─────────────────────────
@@ -429,7 +433,8 @@ def restaurar_descartadas(seccion):
 def para_rehacer(seccion):
     """Facturas del relevamiento que quedaron con la composición incompleta y sin movimientos: se vuelven a leer. {numero: id}"""
     return {f["numero"]: f["id"] for f in listar_facturas(seccion)
-            if f["origen"] == "bot" and not f["cuadra"] and f["estados"]["Pendiente"] == f["filas"]}
+            if f["origen"] == "bot" and not f["cuadra"] and f["estados"]["Pendiente"] == f["filas"]
+            and not db.scalar("SELECT COUNT(*) FROM fp_nc WHERE factura_id=?", (f["id"],))}
 
 
 def eliminar_factura(fid, usuario, descartar=True):
@@ -440,6 +445,8 @@ def eliminar_factura(fid, usuario, descartar=True):
             raise LookupError("Factura inexistente.")
         if c.execute("SELECT 1 FROM fp_items WHERE factura_id=? AND estado<>'Pendiente'", (fid,)).fetchone():
             raise ValueError("Esa factura ya tiene solicitudes o comprobantes: no se puede eliminar.")
+        if c.execute("SELECT 1 FROM fp_nc WHERE factura_id=?", (fid,)).fetchone():
+            raise ValueError("Esa factura tiene partidas en el análisis de notas de crédito: no se puede eliminar.")
         c.execute("DELETE FROM fp_eventos WHERE item_id IN (SELECT id FROM fp_items WHERE factura_id=?)", (fid,))
         c.execute("DELETE FROM fp_items WHERE factura_id=?", (fid,))
         c.execute("DELETE FROM fp_facturas WHERE id=?", (fid,))
@@ -455,8 +462,39 @@ def trazabilidad(item_id):
         raise LookupError("Fila inexistente.")
     for k in ("token_hash",):
         i.pop(k, None)
+    _leer_pendientes(item_id)
     return {"item": i, "eventos": db.q("SELECT fecha, usuario, tipo, detalle FROM fp_eventos WHERE item_id=? ORDER BY id", (item_id,)),
-            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
+            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
+
+
+def _leer_pendientes(item_id):
+    """Los comprobantes cargados antes de que existiera la lectura automática se leen la primera vez que se abren."""
+    from . import comprobante_pdf
+    for a in db.q("SELECT id, archivo FROM fp_archivos WHERE item_id=? AND lectura IS NULL", (item_id,)):
+        d = {"estado": "sin_leer", "tipo": "", "pto_venta": "", "nro_comp": "", "concepto": ""}
+        try:
+            with open(os.path.join(DIR, os.path.basename(a["archivo"])), "rb") as fh:
+                d = comprobante_pdf.leer(fh.read(MAX_COMP + 1), a["archivo"].rsplit(".", 1)[-1].lower())
+        except OSError:
+            pass
+        with db.tx() as c:
+            c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, lectura=? WHERE id=? AND lectura IS NULL",
+                      (d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"], a["id"]))
+
+
+def corregir_comprobante(aid, datos, usuario):
+    """Datos del comprobante cargados o corregidos a mano (imágenes, PDF escaneados o lecturas equivocadas)."""
+    pv, nro = re.sub(r"\D", "", str(datos.get("pto_venta") or "")), re.sub(r"\D", "", str(datos.get("nro_comp") or ""))
+    if len(pv) > 5 or len(nro) > 8:
+        raise ValueError("El punto de venta lleva hasta 5 dígitos y el número de comprobante hasta 8.")
+    with db.tx() as c:
+        a = c.execute("SELECT a.id, a.item_id, a.nombre FROM fp_archivos a WHERE a.id=?", (aid,)).fetchone()
+        if not a:
+            raise LookupError("Comprobante inexistente.")
+        c.execute("UPDATE fp_archivos SET tipo=?, pto_venta=?, nro_comp=?, concepto=?, lectura='manual' WHERE id=?",
+                  (_txt(datos.get("tipo"), 60), pv.zfill(5) if pv else "", nro.zfill(8) if nro else "", _txt(datos.get("concepto"), 300), aid))
+        _evento(c, a["item_id"], usuario, "Datos del comprobante", f"«{a['nombre']}» · {pv.zfill(5) if pv else '—'}-{nro.zfill(8) if nro else '—'} · cargados a mano")
+    return {"item_id": a["item_id"]}
 
 
 # ───────────────────────── solicitud de la factura individual ─────────────────────────
@@ -573,7 +611,10 @@ def _adjuntar(c, item, nombre, contenido, origen, usuario):
     with open(ruta, "wb") as fh:
         fh.write(contenido)
     os.chmod(ruta, 0o600)
-    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen) VALUES (?,?,?,?,?,?)", (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen))
+    from . import comprobante_pdf
+    d = comprobante_pdf.leer(contenido, ext)
+    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen, tipo, pto_venta, nro_comp, concepto, lectura) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+              (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen, d["tipo"], d["pto_venta"], d["nro_comp"], d["concepto"], d["estado"]))
     if item["estado"] != "Confeccionada":
         c.execute("UPDATE fp_items SET estado='Confeccionada', confeccionada=?, origen_comp=? WHERE id=?", (ahora_txt(), origen, item["id"]))
     _evento(c, item["id"], usuario, "Confeccionada" if item["estado"] != "Confeccionada" else "Comprobante agregado",

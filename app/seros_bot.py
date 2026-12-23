@@ -59,9 +59,12 @@ JS_PAGOS = r"""() => {
     // Filas de datos: se reconocen por lo que traen (muchas celdas, con importes y fechas), estén en esta tabla o en otra pegada a ella.
     const plata = /^-?\$?\s?[\d.]+,\d{2}$/, esFila = r => { const c = [...r.children]; if (c.length < 12) return false;
       const tx = c.map(x => (x.innerText || '').replace(/\s+/g, ' ').trim()); return tx.filter(x => plata.test(x)).length >= 3 && tx.some(x => /^\d+\/\d{4}$/.test(x)); };
+    // La marca está en la celda que solo tiene un ícono (sin texto); a su derecha puede haber botones como «Comprobantes fact.».
+    const celdaMarca = c => { for (let i = c.length - 1; i >= Math.max(0, c.length - 9); i--) { const td = c[i];
+        if ((td.innerText || '').trim().length <= 2 && td.querySelector('svg, i, img, fa-icon, mat-icon, span[class*=icon], [class*=bi-]')) return td; } return c[c.length - 1]; };
     let filas = [...t.querySelectorAll('tr')].filter(esFila);
     if (!filas.length) filas = [...document.querySelectorAll('tr, [role=row]')].filter(esFila);
-    return { cols, filas: filas.map(r => { const c = [...r.children]; return { c: c.map(td => (td.innerText || '').replace(/\s+/g, ' ').trim()), m: marca(c[c.length - 1]) }; }) };
+    return { cols, filas: filas.map(r => { const c = [...r.children]; return { c: c.map(td => (td.innerText || '').replace(/\s+/g, ' ').trim()), m: marca(celdaMarca(c)) }; }) };
   }
   return null; }"""
 
@@ -71,7 +74,8 @@ SIN_PAGOS = r"(sin|no (se encontraron|hay|posee|existen|registra)).{0,40}(pagos|
 # Cómo está armada la última celda de una fila (el ícono), sin datos de personas: sirve para ajustar la lectura de la cruz y la tilde.
 JS_MUESTRA = r"""() => { for (const t of document.querySelectorAll('table')) { if (!/bruto/i.test(t.innerText || '')) continue;
     const vistos = new Set(), out = [];
-    [...t.querySelectorAll('tbody tr')].forEach(r => { const td = r.lastElementChild; if (!td) return; const e = td.querySelector('*') || td, s = getComputedStyle(e);
+    [...t.querySelectorAll('tbody tr')].forEach(r => { const cs = [...r.children]; let td = r.lastElementChild; if (!td) return;
+      for (let i = cs.length - 1; i >= Math.max(0, cs.length - 9); i--) if ((cs[i].innerText || '').trim().length <= 2 && cs[i].querySelector('svg, i, img, fa-icon, mat-icon, span[class*=icon], [class*=bi-]')) { td = cs[i]; break; } const e = td.querySelector('*') || td, s = getComputedStyle(e);
       const h = td.innerHTML.replace(/\s+/g, ' ').replace(/ d="[^"]*"/g, '').trim().slice(0, 260) + ' ‖ color ' + s.color + ' fill ' + s.fill + ' stroke ' + s.stroke;
       if (!vistos.has(h) && out.length < 3) { vistos.add(h); out.push(h); } });
     return out; } return []; }"""
@@ -385,7 +389,7 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
                 if filas and not muestra:
                     try:
                         muestra = page.evaluate(JS_MUESTRA)
-                        res["avisos"].append("Columnas de la tabla de pagos: " + " ; ".join(cols)[:900])
+                        res["avisos"].append("Columnas de la tabla de pagos: " + " ; ".join(c_.split(" | ")[-1] for c_ in cols)[:700])
                         res["avisos"] += [f"Marca {k + 1}: {m_}" for k, m_ in enumerate(muestra)]
                     except Exception:
                         pass

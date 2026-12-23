@@ -1,8 +1,8 @@
 "use strict";
 /* Facturación a profesionales. Usa los ayudantes de app.js y atencion.js; todo texto de datos pasa por esc(). */
 
-const FP_SECCIONES = [["fp_relevar", "Relevar y seguimiento"], ["fp_present", "Presentaciones"], ["fp_config", "Configuración"]];
-const FP = { sub: "MEDIFE", factura: null, sel: new Set(), cfg: null, poll: null };
+const FP_SECCIONES = [["fp_relevar", "Relevar y seguimiento"], ["fp_present", "Presentaciones"], ["fp_nc", "Notas de crédito"], ["fp_config", "Configuración"]];
+const FP = { sub: "MEDIFE", factura: null, sel: new Set(), cfg: null, poll: null, ncFactura: null };
 const FP_TIPOS = ["Factura de crédito electrónica (FCE)", "Factura electrónica"];
 const fpEstado = i => `<span class="et ${{ Pendiente: "avi", Solicitada: "info", Confeccionada: "info", Completada: "ok" }[i.estado]}">${esc(i.estado)}</span>`
   + (i.vencida ? ` <span class="et mal">Sin respuesta</span>` : "") + (i.mail_estado === "error" || i.mail_estado === "sin configurar" ? ` <span class="et mal">Mail no salió</span>` : "");
@@ -129,13 +129,14 @@ async function fpComposicion() {
       <button class="btn primario" id="fpSol" disabled>Solicitar factura individual</button>
       ${portal ? `<a class="btn" href="${esc(sec.portal)}" target="_blank" rel="noopener noreferrer">Subir al portal de ${esc(sec.nombre)}</a><button class="btn ok" id="fpLote" disabled>Cargar N.º de lote</button>`
         : `<button class="btn" id="fpZip" disabled>Descargar ZIP</button><button class="btn ok" id="fpEnv" disabled>Zipear y enviar</button>`}
+      ${f.seccion === "MEDIFE" ? `<button class="btn" id="fpNc" disabled>Analizar débitos</button>` : ""}
       <span class="suave" id="fpCuenta"></span></div>
-    ${tabla([{ k: "sel", t: "", f: i => i.estado === "Completada" || i.total <= 0 ? "" : `<input type="checkbox" data-fsel="${i.id}" aria-label="Tildar ${esc(i.profesional)}" ${FP.sel.has(i.id) ? "checked" : ""}>` },
+    ${tabla([{ k: "sel", t: "", f: i => (i.estado === "Completada" && f.seccion !== "MEDIFE") || i.total <= 0 ? "" : `<input type="checkbox" data-fsel="${i.id}" aria-label="Tildar ${esc(i.profesional)}" ${FP.sel.has(i.id) ? "checked" : ""}>` },
       { k: "profesional", t: "Profesional", f: i => esc(i.profesional) + (i.en_padron ? (i.mail_padron ? "" : `<small class="rojo">Sin mail en el padrón</small>`) : `<small class="rojo">No está en el padrón</small>`) },
       { k: "matricula", t: "Matrícula" }, { k: "resp_fiscal", t: "Resp. fiscal" }, { k: "exento", t: "Exento", num: true, f: i => pesos(i.exento) }, { k: "gravado", t: "Gravado", num: true, f: i => pesos(i.gravado) },
       { k: "iva", t: "IVA", num: true, f: i => pesos(i.iva) }, { k: "debitado", t: "Debitado", num: true, f: i => pesos(i.debitado) }, { k: "total", t: "Total a cobrar", num: true, f: i => `<b>${pesos(i.total)}</b>` },
       { k: "tipo", t: "Comprobante", f: i => esc((i.tipo_comp || i.tipo_auto).replace("Factura de crédito electrónica (FCE)", "FCE")) },
-      { k: "estado", t: "Estado", f: i => i.total <= 0 ? `<span class="suave">Sin importe a facturar</span>` : fpEstado(i) + (i.estado === "Solicitada" ? `<small>${asFecha(i.solicitada)}${i.solicitudes > 1 ? " · " + i.solicitudes + " solicitudes" : ""}</small>` : i.presentacion ? `<small>${esc(i.presentacion)}${i.lote ? " · lote " + esc(i.lote) : ""}</small>` : "") }],
+      { k: "estado", t: "Estado", f: i => i.total <= 0 ? `<span class="suave">Sin importe a facturar</span>` : fpEstado(i) + (i.nc ? ` <span class="et info">NC: ${esc(i.nc)}</span>` : "") + (i.estado === "Solicitada" ? `<small>${asFecha(i.solicitada)}${i.solicitudes > 1 ? " · " + i.solicitudes + " solicitudes" : ""}</small>` : i.presentacion ? `<small>${esc(i.presentacion)}${i.lote ? " · lote " + esc(i.lote) : ""}</small>` : "") }],
     its, { vacio: "Sin filas.", acciones: i => `${i.estado !== "Completada" ? `<button class="btn mini" data-adj="${i.id}">${i.archivos.length ? "Otro archivo" : "Adjuntar factura"}</button> ` : ""}<button class="btn mini" data-traza="${i.id}">Ver</button>` })}`;
   $("#fpVolver").onclick = () => { FP.factura = null; asRecargar(); };
   if ($("#fpBorrar")) $("#fpBorrar").onclick = async () => {
@@ -146,6 +147,7 @@ async function fpComposicion() {
   const pintar = () => {
     const s = sel(), pide = s.filter(i => i.estado === "Pendiente" || i.estado === "Solicitada"), conf = s.filter(i => i.estado === "Confeccionada");
     $("#fpSol").disabled = !pide.length || pide.length !== s.length;
+    if ($("#fpNc")) { const nuevas = s.filter(i => !i.nc); $("#fpNc").disabled = !nuevas.length; $("#fpNc").textContent = nuevas.length ? `Analizar débitos (${nuevas.length})` : "Analizar débitos"; }
     $("#fpSol").textContent = !s.length ? "Solicitar factura individual" : pide.every(i => i.estado === "Solicitada") && pide.length ? `Re-solicitar (${pide.length})` : `Solicitar factura individual (${pide.length})`;
     ["#fpLote", "#fpZip", "#fpEnv"].forEach(id => { if ($(id)) $(id).disabled = !conf.length || conf.length !== s.length; });
     $("#fpCuenta").textContent = s.length ? `${s.length} tildadas · ${pesos(s.reduce((a, i) => a + i.total, 0))}` : "Tildá filas para solicitar o presentar.";
@@ -155,6 +157,9 @@ async function fpComposicion() {
   $("#fpTodas").onchange = e => { FP.sel = new Set(e.target.checked ? tildables.map(i => i.id) : []); $$("[data-fsel]").forEach(c => c.checked = e.target.checked); pintar(); };
   $("#fpSol").onclick = () => fpFormSolicitar(sel(), f, sec, d.tope_fce);
   if ($("#fpLote")) $("#fpLote").onclick = () => fpFormLote(sel(), sec);
+  if ($("#fpNc")) $("#fpNc").onclick = async () => {
+    try { const r = await api("/api/factprof/nc", { json: { ids: sel().filter(i => !i.nc).map(i => i.id) } }); FP.sel = new Set(); toast(`${r.nuevas} partida(s) pasaron al análisis de notas de crédito`); asRecargar(); } catch (e) { fallo(e); }
+  };
   if ($("#fpEnv")) $("#fpEnv").onclick = () => fpFormEnviar(sel(), sec);
   if ($("#fpZip")) $("#fpZip").onclick = async () => {
     try {
@@ -229,9 +234,25 @@ async function fpTraza(id) {
   modal(`<div class="asCab"><h3>${esc(i.profesional)}</h3>${fpEstado(i)}</div>
     <dl class="detalleFila">${dato("Matrícula", i.matricula)}${dato(i.seccion === "SEROS" ? "Relevamiento" : "Factura global", i.numero)}${dato("Total a cobrar", pesos(i.total))}${dato("Comprobante pedido", i.tipo_comp)}
       ${dato("Mail de la solicitud", i.mail)}${dato("Solicitada", asFecha(i.solicitada) + (i.solicitudes > 1 ? ` · ${i.solicitudes} veces` : ""))}${dato("Confeccionada", asFecha(i.confeccionada) + (i.origen_comp ? (i.origen_comp === "mail" ? " · por el profesional" : " · por el analista") : ""))}${dato("Completada", asFecha(i.completada) + (i.lote ? " · lote " + i.lote : ""))}</dl>
-    <h3>Comprobantes</h3>${d.archivos.length ? `<ul class="fpArch">${d.archivos.map(a => `<li><a href="/api/factprof/archivos/${a.id}" download>${ICO_CLIP}${esc(a.nombre)}</a> <span class="suave">${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviado por el profesional" : "cargado por el analista"}</span></li>`).join("")}</ul>` : `<p class="suave">Todavía no hay comprobantes.</p>`}
+    <h3>Comprobantes</h3>${d.archivos.length ? `<ul class="fpArch">${d.archivos.map(a => `<li><a href="/api/factprof/archivos/${a.id}" download>${ICO_CLIP}${esc(a.nombre)}</a> <span class="suave">${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviado por el profesional" : "cargado por el analista"}</span>
+      <dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${dato("Concepto", a.concepto)}</dl>
+      <span class="suave">${a.lectura === "leido" ? "Datos leídos del PDF." : a.lectura === "manual" ? "Datos cargados a mano." : "No se pudieron leer los datos (imagen o PDF escaneado): cargalos a mano."}</span>
+      <button class="btn mini" data-compd="${a.id}">${a.lectura === "sin_leer" ? "Cargar datos" : "Corregir datos"}</button></li>`).join("")}</ul>` : `<p class="suave">Todavía no hay comprobantes.</p>`}
     <h3>Trazabilidad</h3><ul class="asLista">${d.eventos.map(e => `<li><span>${asFecha(e.fecha)} · ${esc(e.usuario)}</span><p><b>${esc(e.tipo)}</b>${e.detalle ? " · " + esc(e.detalle) : ""}</p></li>`).join("")}</ul>
     <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
+  $$("[data-compd]").forEach(b => b.onclick = () => fpDatosComp(id, d.archivos.find(a => a.id === +b.dataset.compd)));
+}
+
+function fpDatosComp(itemId, a) {
+  modal(`<h3>Datos del comprobante · ${esc(a.nombre)}</h3>
+    <form id="fCompD" novalidate><div class="rejilla"><label>Tipo<input name="tipo" maxlength="60" value="${esc(a.tipo || "")}" placeholder="Factura A"></label>
+      <label>Punto de venta<input name="pto_venta" inputmode="numeric" maxlength="5" value="${esc(a.pto_venta || "")}"></label>
+      <label>N.º de comprobante<input name="nro_comp" inputmode="numeric" maxlength="8" value="${esc(a.nro_comp || "")}"></label>
+      </div><label>Concepto<textarea name="concepto" maxlength="300" rows="3">${esc(a.concepto || "")}</textarea></label>
+      <div class="pie"><button type="button" class="btn" id="fCompV">Volver</button><button class="btn primario">Guardar</button></div></form>`);
+  $("#fCompV").onclick = () => fpTraza(itemId);
+  $("#fCompD").onsubmit = async ev => { ev.preventDefault();
+    try { await api("/api/factprof/archivos/" + a.id + "/datos", { method: "PUT", json: Object.fromEntries(new FormData(ev.target)) }); toast("Datos guardados"); fpTraza(itemId); } catch (e) { fallo(e); } };
 }
 
 VISTAS.fp_present = async () => {
@@ -283,3 +304,97 @@ VISTAS.fp_config = async () => {
     try { await api("/api/factprof/config", { method: "PUT", json: { ...d, seccion: f.dataset.sec } }); toast("Datos guardados"); asRecargar(); } catch (err) { f.querySelector(".error").textContent = err.message; }
   });
 };
+
+/* ───────────── Análisis de notas de crédito (MEDIFE) ───────────── */
+const ncEstado = n => `<span class="et ${{ Solicitado: "avi", Analizado: "info", Reclamado: "info", "NC solicitada": "info", "NC recibida": "info", Finalizada: "ok" }[n.estado] || "info"}">${esc(n.estado)}</span>`
+  + (n.nc_mail_estado === "error" || n.nc_mail_estado === "sin configurar" || n.reclamo_mail === "error" || n.reclamo_mail === "sin configurar" ? ` <span class="et mal">Mail no salió</span>` : "");
+const ncCorr = n => n.corresponde === "si" ? "Sí corresponde" : n.corresponde === "no" ? "No corresponde" : "—";
+
+VISTAS.fp_nc = async () => {
+  $("#subtitulo").textContent = "Débitos de MEDIFE sobre las facturas de los profesionales: análisis, reclamo y nota de crédito.";
+  if (FP.ncFactura) return ncPartidas();
+  const r = await api("/api/factprof/nc");
+  $("#vista").innerHTML = `<p class="suave">Las partidas se traen desde la composición de una factura de MEDIFE: tildá las filas y usá «Analizar débitos».</p>` + tabla([
+    { k: "numero", t: "Factura" }, { k: "os_nombre", t: "Obra social" }, { k: "emision", t: "Emisión", f: f => asFecha(f.emision) }, { k: "total_cobrar", t: "Total a cobrar", num: true, f: f => pesos(f.total_cobrar) },
+    { k: "partidas", t: "Partidas", num: true }, { k: "importe", t: "Débitos", num: true, f: f => pesos(f.importe) },
+    { k: "estados", t: "Solic. · Analiz. · Reclam. · NC sol. · NC rec. · Final.", f: f => r.estados.map(e => f.estados[e]).join(" · ") }],
+  r.filas, { vacio: "Todavía no hay partidas en análisis.", acciones: f => `<button class="btn mini" data-ncf="${f.id}">Ver partidas</button>` });
+  $$("[data-ncf]").forEach(b => b.onclick = () => { FP.ncFactura = +b.dataset.ncf; asRecargar(); });
+  $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { if (tr.dataset.id) { FP.ncFactura = +tr.dataset.id; asRecargar(); } });
+};
+
+async function ncPartidas() {
+  const d = await api("/api/factprof/nc/factura/" + FP.ncFactura), f = d.factura;
+  const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
+  $("#vista").innerHTML = `<div class="barra"><button class="btn" id="ncVolver">← Volver a las facturas</button></div>
+    <div class="tarjeta"><div class="asCab"><h3>Factura ${esc(f.numero)}</h3></div>
+      <dl class="detalleFila">${dato("Obra social", f.os_nombre)}${dato("Presentación", asFecha(f.presentacion))}${dato("Emisión", asFecha(f.emision))}${dato("Vencimiento", asFecha(f.vencimiento))}
+        ${dato("Período", asFecha(f.periodo_desde) + " al " + asFecha(f.periodo_hasta))}${dato("Total a cobrar", pesos(f.total_cobrar))}${dato("Partidas en análisis", String(d.partidas.length))}
+        ${dato("Débitos", pesos(d.partidas.reduce((a, n) => a + (n.importe || 0), 0)))}</dl></div>
+    ${tabla([{ k: "profesional", t: "Profesional" }, { k: "matricula", t: "Matrícula" }, { k: "total", t: "Total a cobrar", num: true, f: n => pesos(n.total) },
+      { k: "importe", t: "Débito", num: true, f: n => n.importe ? `<b>${pesos(n.importe)}</b>` : "—" }, { k: "motivo_debito", t: "Motivo del débito", f: n => esc(n.motivo_debito || "—") },
+      { k: "corresponde", t: "¿Corresponde?", f: ncCorr }, { k: "archivos", t: "Archivos", num: true }, { k: "estado", t: "Estado", f: ncEstado }],
+    d.partidas, { vacio: "Sin partidas.", acciones: n => `<button class="btn mini" data-ncg="${n.id}">Gestionar</button>` })}`;
+  $("#ncVolver").onclick = () => { FP.ncFactura = null; asRecargar(); };
+  $$("[data-ncg]").forEach(b => b.onclick = () => ncGestion(+b.dataset.ncg));
+  $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { if (tr.dataset.id) ncGestion(+tr.dataset.id); });
+}
+
+async function ncGestion(id) {
+  const d = await api("/api/factprof/nc/" + id), n = d.nc, e = n.estado;
+  const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
+  const edita = e === "Solicitado" || e === "Analizado", si = n.corresponde === "si";
+  const fc = d.factura_prof[0];
+  const acc = [];
+  if (e === "Solicitado") acc.push(`<button class="btn peligro" id="ncQuitar">Quitar del análisis</button>`);
+  if ((e === "Analizado" && n.corresponde === "no") || e === "Reclamado") acc.push(`<div class="ncPaso"><h3>Reclamo a MEDIFE</h3>
+      <p class="suave">Se envía un mail con la solicitud de débito y la documentación adjuntas. La documentación es obligatoria.${n.reclamado ? ` Último envío: ${asFecha(n.reclamado)} a ${esc(n.reclamo_destino || "")}.` : ""}</p>
+      <label>Mails de MEDIFE para el reclamo (separados por coma)<input id="ncDest" value="${esc(n.reclamo_destino || d.reclamo_mails)}" maxlength="400"></label>
+      <div class="barra"><button class="btn primario" id="ncReclamar">${e === "Reclamado" ? "Reenviar reclamo" : "Reclamar"}</button>
+      ${e === "Reclamado" ? `<button class="btn ok" data-ncres="aceptado">MEDIFE aceptó el reclamo</button><button class="btn" data-ncres="rechazado">MEDIFE lo rechazó</button>` : ""}</div></div>`);
+  if ((e === "Analizado" && si) || e === "NC solicitada") acc.push(`<div class="ncPaso"><h3>Solicitud de la nota de crédito</h3>
+      <p class="suave">Mail al profesional (${esc(d.mail_profesional || "sin mail en el Padrón")}) con el botón para responder y adjuntarla.${n.nc_solicitada ? ` Última solicitud: ${asFecha(n.nc_solicitada)}${n.nc_solicitudes > 1 ? " · " + n.nc_solicitudes + " veces" : ""}.` : ""}
+      Si llega por otra vía, adjuntala abajo como «Nota de crédito».</p>
+      <label>Tipo de comprobante<select id="ncTipo">${d.tipos_nc.map(t => `<option ${(n.nc_tipo || (n.tipo_comp && n.tipo_comp.includes("FCE") ? d.tipos_nc[1] : d.tipos_nc[0])) === t ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+      <div class="barra"><button class="btn primario" id="ncSolicitar">${e === "NC solicitada" ? "Re-solicitar NC" : "Solicitar NC"}</button></div></div>`);
+  if (e === "NC recibida") acc.push(`<div class="ncPaso"><h3>Presentación en MEDIFE</h3><p class="suave">Subí la nota de crédito al portal y, cuando esté presentada, tildá «Enviada» para finalizar la gestión.</p>
+      <div class="barra"><a class="btn" href="${esc(d.portal)}" target="_blank" rel="noopener noreferrer">Ir al portal de MEDIFE</a><button class="btn ok" id="ncEnviada">Enviada</button></div></div>`);
+  const clases = Object.entries(d.clases).filter(([k]) => k !== "nc" || (si && ["Analizado", "NC solicitada", "NC recibida"].includes(e)));
+  modal(`<div class="asCab"><h3>${esc(n.profesional)}</h3>${ncEstado(n)}</div>
+    <dl class="detalleFila">${dato("Matrícula", n.matricula)}${dato("Factura global", n.numero)}${dato("Total a cobrar", pesos(n.total))}${dato("Factura del profesional", fc ? `${fc.tipo || "Factura"} ${fc.pto_venta}-${fc.nro_comp}` : "")}
+      ${dato("Débito", n.importe ? pesos(n.importe) : "")}${dato("¿Corresponde?", ncCorr(n))}${dato("Analizado", asFecha(n.analizado))}${dato("Finalizada", asFecha(n.finalizada))}</dl>
+    <h3>Análisis del débito</h3>
+    ${edita ? `<form id="fNcA" novalidate><div class="rejilla"><label>Importe del débito<input name="importe" inputmode="decimal" value="${n.importe ? String(n.importe).replace(".", ",") : ""}" placeholder="0,00"></label>
+        <label>¿Corresponde el débito?<select name="corresponde"><option value="">Elegir…</option><option value="si" ${si ? "selected" : ""}>Sí corresponde</option><option value="no" ${n.corresponde === "no" ? "selected" : ""}>No corresponde</option></select></label></div>
+        <label>Motivo del débito<textarea name="motivo_debito" rows="2" maxlength="600">${esc(n.motivo_debito || "")}</textarea></label>
+        <label id="ncMotNo">Por qué no corresponde<textarea name="motivo_no" rows="2" maxlength="600">${esc(n.motivo_no || "")}</textarea></label>
+        <p id="ncErrA" class="error" role="alert"></p><div class="barra"><button class="btn primario">Guardar análisis</button></div></form>`
+      : `<dl class="detalleFila">${dato("Motivo del débito", n.motivo_debito)}${n.motivo_no ? dato("Por qué no corresponde", n.motivo_no) : ""}${n.reclamo_resultado ? dato("Resultado del reclamo", n.reclamo_resultado) : ""}</dl>`}
+    <h3>Archivos</h3>${d.archivos.length ? `<ul class="fpArch">${d.archivos.map(a => `<li><a href="/api/factprof/nc/archivos/${a.id}" download>${ICO_CLIP}${esc(a.nombre)}</a>
+        <span class="suave">${esc(d.clases[a.clase])} · ${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviada por el profesional" : "cargada por el analista"}</span>
+        ${a.clase === "nc" ? `<dl class="detalleFila fpComp">${dato("Tipo", a.tipo)}${dato("Punto de venta", a.pto_venta)}${dato("N.º de comprobante", a.nro_comp)}${dato("Concepto", a.concepto)}</dl>` : ""}</li>`).join("")}</ul>` : `<p class="suave">Todavía no hay archivos.</p>`}
+    ${e === "Finalizada" ? "" : `<form id="fNcF" novalidate><div class="rejilla"><label>Tipo de archivo<select name="clase">${clases.map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join("")}</select></label>
+        <label>Archivo (PDF, PNG o JPG · hasta 5 MB)<input type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg"></label></div><p id="ncErrF" class="error" role="alert"></p><div class="barra"><button class="btn">Adjuntar</button></div></form>`}
+    ${acc.join("")}<p id="ncErr" class="error" role="alert"></p>
+    <h3>Trazabilidad</h3><ul class="asLista">${d.eventos.map(v => `<li><span>${asFecha(v.fecha)} · ${esc(v.usuario)}</span><p><b>${esc(v.tipo)}</b>${v.detalle ? " · " + esc(v.detalle) : ""}</p></li>`).join("")}</ul>
+    <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
+  const hecho = async (texto, cerrar) => { toast(texto); await asRecargar(); if (cerrar) cerrarModal(); else ncGestion(id); };
+  const err = (m, donde = "#ncErr") => { if ($(donde)) $(donde).textContent = m; };
+  if ($("#fNcA")) {
+    const f = $("#fNcA"), verNo = () => $("#ncMotNo").classList.toggle("oculto", f.corresponde.value !== "no");
+    f.corresponde.onchange = verNo; verNo();
+    f.onsubmit = async ev => { ev.preventDefault();
+      try { await api(`/api/factprof/nc/${id}/analisis`, { method: "PUT", json: Object.fromEntries(new FormData(f)) }); hecho("Análisis guardado"); } catch (x) { err(x.message, "#ncErrA"); } };
+  }
+  if ($("#fNcF")) $("#fNcF").onsubmit = async ev => { ev.preventDefault(); const a = ev.target.archivo.files[0];
+    if (!a) return err("Elegí el archivo.", "#ncErrF");
+    if (!/\.(pdf|png|jpe?g)$/i.test(a.name)) return err("El archivo debe ser PDF, PNG o JPG.", "#ncErrF");
+    if (a.size > 5 * 1024 * 1024) return err("El archivo supera los 5 MB.", "#ncErrF");
+    const fd = new FormData(); fd.append("archivo", a);
+    try { await api(`/api/factprof/nc/${id}/archivo?clase=${encodeURIComponent(ev.target.clase.value)}`, { method: "POST", body: fd }); hecho("Archivo adjuntado"); } catch (x) { err(x.message, "#ncErrF"); } };
+  if ($("#ncQuitar")) $("#ncQuitar").onclick = async () => { try { await api("/api/factprof/nc/" + id, { method: "DELETE" }); hecho("Partida quitada del análisis", true); } catch (x) { err(x.message); } };
+  if ($("#ncReclamar")) $("#ncReclamar").onclick = async () => { try { await api(`/api/factprof/nc/${id}/reclamar`, { json: { destinos: $("#ncDest").value } }); hecho("Reclamo enviado a MEDIFE"); } catch (x) { err(x.message); } };
+  $$("[data-ncres]").forEach(b => b.onclick = async () => { try { await api(`/api/factprof/nc/${id}/reclamo`, { json: { resultado: b.dataset.ncres } }); hecho(b.dataset.ncres === "aceptado" ? "Gestión finalizada" : "El débito queda firme: solicitá la NC"); } catch (x) { err(x.message); } });
+  if ($("#ncSolicitar")) $("#ncSolicitar").onclick = async () => { try { await api(`/api/factprof/nc/${id}/solicitar`, { json: { tipo: $("#ncTipo").value } }); hecho("Nota de crédito solicitada al profesional"); } catch (x) { err(x.message); } };
+  if ($("#ncEnviada")) $("#ncEnviada").onclick = async () => { try { await api(`/api/factprof/nc/${id}/enviada`, { json: {} }); hecho("Gestión finalizada"); } catch (x) { err(x.message); } };
+}

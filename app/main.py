@@ -19,6 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
+from . import factprof_nc
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -51,6 +52,7 @@ def _inicio():
     seguridad.iniciar_backups()
     atencion.iniciar()
     factprof.preparar()
+    factprof_nc.preparar()
     threading.Thread(target=_fp_auto_bucle, daemon=True).start()
 
 
@@ -160,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 34"
+VERSION = "23/12/2026 · 38"
 
 
 @app.get("/api/health")
@@ -1915,7 +1917,11 @@ async def fp_factura_alta(request: Request, u=Auth):
 
 @app.get("/api/factprof/facturas/{fid}")
 def fp_factura(fid: int, u=Auth):
-    return factprof.detalle_factura(fid)
+    d = factprof.detalle_factura(fid)
+    en_nc = {r["item_id"]: r["estado"] for r in db.q("SELECT item_id, estado FROM fp_nc WHERE factura_id=?", (fid,))}
+    for i in d["items"]:
+        i["nc"] = en_nc.get(i["id"], "")
+    return d
 
 
 @app.delete("/api/factprof/facturas/{fid}")
@@ -2202,6 +2208,95 @@ def fp_archivo(aid: int, u=Auth):
     return FileResponse(ruta, media_type="application/octet-stream", filename=nombre, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
+# ── Análisis de notas de crédito (MEDIFE) ──
+@app.get("/api/factprof/nc")
+def fp_nc_lista(u=Auth):
+    return factprof_nc.listar()
+
+
+@app.post("/api/factprof/nc")
+async def fp_nc_agregar(request: Request, u=Auth):
+    r = factprof_nc.agregar((await request.json()).get("ids"), u["usuario"])
+    A(u, "factprof.nc.agregar", "MEDIFE", "items", None, **r)
+    return r
+
+
+@app.get("/api/factprof/nc/factura/{fid}")
+def fp_nc_factura(fid: int, u=Auth):
+    return factprof_nc.detalle(fid)
+
+
+@app.get("/api/factprof/nc/archivos/{aid}")
+def fp_nc_archivo(aid: int, u=Auth):
+    ruta, nombre = factprof_nc.ruta_archivo(aid)
+    A(u, "factprof.nc.descargar", "MEDIFE", "archivo", str(aid), nombre=nombre)
+    return FileResponse(ruta, media_type="application/octet-stream", filename=nombre, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/factprof/nc/{nid}")
+def fp_nc_ver(nid: int, u=Auth):
+    return factprof_nc.ver(nid)
+
+
+@app.delete("/api/factprof/nc/{nid}")
+def fp_nc_quitar(nid: int, u=Auth):
+    r = factprof_nc.quitar(nid, u["usuario"])
+    A(u, "factprof.nc.quitar", "MEDIFE", "nc", str(nid))
+    return r
+
+
+@app.put("/api/factprof/nc/{nid}/analisis")
+async def fp_nc_analizar(nid: int, request: Request, u=Auth):
+    d = await request.json()
+    r = factprof_nc.analizar(nid, d, u["usuario"])
+    A(u, "factprof.nc.analizar", "MEDIFE", "nc", str(nid), corresponde=str(d.get("corresponde")))
+    return r
+
+
+@app.post("/api/factprof/nc/{nid}/archivo")
+async def fp_nc_adjuntar(nid: int, request: Request, clase: str = "", u=Auth):
+    nombre, contenido = await _un_comprobante(request)
+    r = factprof_nc.adjuntar(nid, clase, nombre, contenido, u["usuario"])
+    A(u, "factprof.nc.adjuntar", "MEDIFE", "nc", str(nid), **r)
+    return r
+
+
+@app.post("/api/factprof/nc/{nid}/reclamar")
+async def fp_nc_reclamar(nid: int, request: Request, u=Auth):
+    r = factprof_nc.reclamar(nid, (await request.json()).get("destinos"), u["usuario"])
+    A(u, "factprof.nc.reclamar", "MEDIFE", "nc", str(nid), destinos=r["destinos"])
+    return r
+
+
+@app.post("/api/factprof/nc/{nid}/reclamo")
+async def fp_nc_reclamo(nid: int, request: Request, u=Auth):
+    res = str((await request.json()).get("resultado") or "")
+    r = factprof_nc.resolver_reclamo(nid, res, u["usuario"])
+    A(u, "factprof.nc.reclamo", "MEDIFE", "nc", str(nid), resultado=res)
+    return r
+
+
+@app.post("/api/factprof/nc/{nid}/solicitar")
+async def fp_nc_solicitar(nid: int, request: Request, u=Auth):
+    r = factprof_nc.solicitar_nc(nid, str((await request.json()).get("tipo") or ""), u["usuario"], os.environ.get("APP_URL") or str(request.base_url))
+    A(u, "factprof.nc.solicitar", "MEDIFE", "nc", str(nid), tipo=r["tipo"])
+    return r
+
+
+@app.post("/api/factprof/nc/{nid}/enviada")
+def fp_nc_enviada(nid: int, u=Auth):
+    r = factprof_nc.enviada(nid, u["usuario"])
+    A(u, "factprof.nc.enviada", "MEDIFE", "nc", str(nid))
+    return r
+
+
+@app.put("/api/factprof/archivos/{aid}/datos")
+async def fp_archivo_datos(aid: int, request: Request, u=Auth):
+    r = factprof.corregir_comprobante(aid, await request.json(), u["usuario"])
+    A(u, "factprof.comprobante.datos", None, "archivo", str(aid))
+    return r
+
+
 @app.post("/api/factprof/zip")
 async def fp_zip(request: Request, u=Auth):
     ids = (await request.json()).get("ids") or []
@@ -2235,7 +2330,7 @@ def fp_presentaciones(u=Auth):
 @app.get("/api/factura/{token}")
 def factura_ver(token: str, request: Request):
     _freno_encuesta(request)
-    r = factprof.respuesta_info(token)
+    r = factprof.respuesta_info(token) or factprof_nc.respuesta_info(token)
     if not r:
         raise HTTPException(404, "El enlace no es válido.")
     return r
@@ -2246,10 +2341,11 @@ async def factura_enviar(token: str, request: Request):
     _freno_encuesta(request)
     if request.headers.get("x-requested-with") != "app":
         raise HTTPException(403, "Solicitud no permitida.")
-    if not factprof.respuesta_info(token):      # sin un enlace válido no se reciben archivos
+    es_nc = not factprof.respuesta_info(token)
+    if es_nc and not factprof_nc.respuesta_info(token):      # sin un enlace válido no se reciben archivos
         raise HTTPException(404, "El enlace no es válido.")
     nombre, contenido = await _un_comprobante(request)
-    r = factprof.respuesta_registrar(token, nombre, contenido)
+    r = (factprof_nc if es_nc else factprof).respuesta_registrar(token, nombre, contenido)
     auditar(r["profesional"], _ip(request), "factprof.comprobante.recibido", entidad="item", entidad_id=f"{r['numero']} · {r['matricula']}", detalle={"archivo": r["archivo"]})
     return {"ok": True}
 
