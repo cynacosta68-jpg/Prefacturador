@@ -160,7 +160,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 32"
+VERSION = "23/12/2026 · 34"
 
 
 @app.get("/api/health")
@@ -1938,7 +1938,8 @@ def _run_relevar(jid, seccion, usuario, clave, quien, mes="", automatica=False):
             rehacer = factprof.para_rehacer(seccion)
             ya = ({f["numero"] for f in factprof.listar_facturas(seccion)} - set(rehacer)) | factprof.descartadas(seccion)
             res = evweb_facturas.relevar(usuario, clave, factprof.SECCIONES[seccion]["claves"], ya, prog, factprof.DIR_DIAG, HEADLESS,
-                                         codigo=factprof.SECCIONES[seccion]["codigo"], mes=mes, exige=factprof.SECCIONES[seccion].get("exige", ()))
+                                         codigo=factprof.SECCIONES[seccion]["codigo"], mes=mes, exige=factprof.SECCIONES[seccion].get("exige", ()),
+                                         cancelado=lambda: bool(job.get("cancelar")))
         nuevas, no_cuadran = [], []
         for f in res["facturas"]:
             filas = [{"profesional": x["profesional"][:160], "matricula": x["matricula"].upper()[:20], "resp_fiscal": x["resp_fiscal"][:80],
@@ -1964,7 +1965,7 @@ def _run_relevar(jid, seccion, usuario, clave, quien, mes="", automatica=False):
             job["error"], job["estado"] = res["error"], "error"
         else:
             job["estado"] = "listo"
-            prog("Relevamiento finalizado", 1.0)
+            prog("Relevamiento detenido" if res.get("detenido") else "Relevamiento finalizado", 1.0)
         factprof.registrar_auto(seccion, ("No terminó: " + res["error"]) if res["error"] else
                                 (f"Facturas nuevas: {', '.join(nuevas)}" if nuevas else "Sin facturas nuevas"), automatica, job["avisos"], res["diagnostico"])
         if automatica and res["error"] and "Login fallido" in res["error"]:      # no insiste con una contraseña que EVWEB rechaza
@@ -1988,7 +1989,7 @@ def _run_seros(jid, usuario, clave, quien, desde="", automatica=False):
     parcial = []
     try:
         with _bot_lock:   # un solo navegador automático a la vez
-            res = seros_bot.relevar(usuario, clave, desde, prog, factprof.DIR_DIAG, HEADLESS,
+            res = seros_bot.relevar(usuario, clave, desde, prog, factprof.DIR_DIAG, HEADLESS, cancelado=lambda: bool(job.get("cancelar")),
                                     al_encontrar=lambda filas: parcial.extend(factprof.agregar_seros(filas, quien["usuario"])["nuevas"]))
         g = factprof.agregar_seros(res["filas"], quien["usuario"])       # lo que llegó a leer se guarda aunque se haya cortado
         job["avisos"] = res["avisos"] + [f"Pagos sin comprobante desde {desde[5:]}/{desde[:4]}: {len(res['filas'])}"] + \
@@ -2005,7 +2006,7 @@ def _run_seros(jid, usuario, clave, quien, desde="", automatica=False):
                 factprof.pausar_auto("La extranet de SEROS rechazó el usuario o la contraseña guardados. Volvé a cargarlos en Configuración.", "seros")
         else:
             job["estado"] = "listo"
-            prog("Relevamiento finalizado", 1.0)
+            prog("Relevamiento detenido" if res.get("detenido") else "Relevamiento finalizado", 1.0)
     except Exception as e:
         factprof.registrar_auto("SEROS", f"No terminó: {e}", automatica)
         job["error"] = f"{e}"
@@ -2124,11 +2125,22 @@ def _fp_auto_bucle():
 
 
 @app.get("/api/factprof/job")
-def fp_job(id: str, u=Auth):
-    job = JOBS.get(id)
+def fp_job(id: str = "", u=Auth):
+    """Sin id: el relevamiento que está corriendo (sigue en el servidor aunque se salga de la pantalla)."""
+    job = JOBS.get(id) if id else next((j for j in JOBS.values() if j["os"].startswith("FP:") and j["estado"] == "corriendo"), None)
     if not job or not job["os"].startswith("FP:"):
         return {"job": None}
-    return {"job": {k: job[k] for k in ("id", "estado", "progreso", "avisos", "error", "resultado")}}
+    return {"job": {**{k: job[k] for k in ("id", "estado", "progreso", "avisos", "error", "resultado")}, "seccion": job["os"][3:], "deteniendo": bool(job.get("cancelar"))}}
+
+
+@app.post("/api/factprof/job/detener")
+async def fp_job_detener(request: Request, u=Auth):
+    job = JOBS.get(str((await request.json()).get("id") or ""))
+    if not job or not job["os"].startswith("FP:") or job["estado"] != "corriendo":
+        raise ValueError("Ese relevamiento ya no está corriendo.")
+    job["cancelar"] = True
+    A(u, "factprof.relevar_detener", None, "seccion", job["os"][3:])
+    return {"ok": True}
 
 
 @app.get("/api/factprof/diagnosticos")

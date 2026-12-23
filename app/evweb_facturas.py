@@ -418,7 +418,7 @@ def _col(cab, *nombres):
     return None
 
 
-def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, headless=True, maximo=12, codigo="", mes="", exige=()):
+def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, headless=True, maximo=12, codigo="", mes="", exige=(), cancelado=None):
     """claves_os: textos que identifican a la obra social en la columna «Obra Social» (p. ej. ("MEDIFE",)).
     ya_cargadas: números de factura que ya están en la app (no se vuelven a abrir).
     Devuelve {"facturas": [{numero, os_nombre, ..., filas: [...]}], "avisos": [...], "error": str|None, "diagnostico": archivo|""}."""
@@ -486,6 +486,10 @@ def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, head
                 res["avisos"].append(f"Se relevan las {maximo} más recientes; el resto queda para el próximo relevamiento.")
                 nuevas = nuevas[:maximo]
             for n, f in enumerate(nuevas):
+                if cancelado and cancelado():
+                    res["detenido"] = True
+                    res["avisos"].append(f"Detenido a pedido: se leyeron {n} de {len(nuevas)} facturas nuevas.")
+                    break
                 progreso(f"Composición de la factura {f['numero']} ({n + 1}/{len(nuevas)})…", 0.2 + 0.7 * n / max(1, len(nuevas)))
                 if f["id_evweb"]:
                     page.goto(urljoin(page.url, DETALLE.format(f["id_evweb"])), timeout=60000)

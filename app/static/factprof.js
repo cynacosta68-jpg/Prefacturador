@@ -36,11 +36,15 @@ VISTAS.fp_relevar = async () => {
     try { await api("/api/factprof/facturas/" + b.dataset.fdel, { method: "DELETE" }); toast("Factura eliminada"); asRecargar(); } catch (err) { fallo(err); }
   });
   if ($("#fpRest")) $("#fpRest").onclick = async () => { await api("/api/factprof/descartadas/restaurar", { json: { seccion: FP.sub } }); toast("En el próximo relevamiento se vuelven a traer"); asRecargar(); };
-  $$("[data-fsub]").forEach(b => b.onclick = () => { FP.sub = b.dataset.fsub; asRecargar(); });
+  $$("[data-fsub]").forEach(b => b.onclick = () => { clearInterval(S.pollBot); FP.sub = b.dataset.fsub; asRecargar(); });
   $$("[data-fac]").forEach(b => b.onclick = () => { FP.factura = +b.dataset.fac; FP.sel = new Set(); asRecargar(); });
   $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { FP.factura = +tr.dataset.id; FP.sel = new Set(); asRecargar(); });
   if ($("#fpRel")) $("#fpRel").onclick = fpFormRelevar;
-  if (FP.jobVivo) fpSeguir(FP.jobVivo);
+  api("/api/factprof/job").then(({ job }) => {      // el relevamiento sigue en el servidor: al volver, se retoma su avance
+    if (!job || !$("#fpJob")) return;
+    if (job.seccion === FP.sub) fpSeguir(job.id);
+    else $("#fpJob").innerHTML = `<div class="aviso info">Hay un relevamiento de ${esc((S_[job.seccion] || {}).nombre || job.seccion)} en curso. Sigue corriendo aunque trabajes en otra parte de la aplicación.</div>`;
+  }).catch(() => {});
   $("#fpMan").onclick = fpFormManual;
 };
 
@@ -73,17 +77,20 @@ function fpSeguir(jid) {
   const pintar = async () => {
     const caja = $("#fpJob"); if (!caja) return clearInterval(S.pollBot);
     const { job } = await api("/api/factprof/job?id=" + jid); if (!job) return clearInterval(S.pollBot);
+    if (job.seccion !== FP.sub) return clearInterval(S.pollBot);      // se cambió de obra social: esta barra no corresponde acá
     const fin = job.estado !== "corriendo", res = job.resultado || {};
     caja.innerHTML = `<div class="aviso ${job.estado === "error" ? "" : fin ? "ok" : "info"}" role="status">
-      ${fin ? "" : `<progress max="1" value="${job.progreso[1]}"></progress> `}<b>${esc(job.estado === "error" ? "El relevamiento no terminó: " + job.error : job.progreso[0])}</b>
+      ${fin ? "" : `<progress max="1" value="${job.progreso[1]}"></progress> <button class="btn mini peligro" id="fpDet" ${job.deteniendo ? "disabled" : ""}>${job.deteniendo ? "Deteniendo…" : "Detener"}</button> `}<b>${esc(job.estado === "error" ? "El relevamiento no terminó: " + job.error : job.progreso[0])}</b>
       ${fin && res.nuevas ? `<br>${FP.sub === "SEROS" ? "Relevamientos actualizados" : "Facturas nuevas"}: ${res.nuevas.length ? esc(res.nuevas.join(", ")) : "ninguna"}.` : ""}
+      ${fin ? "" : `<br><span class="suave">Sigue corriendo aunque salgas de esta pantalla.</span>`}
       ${job.avisos.map(a => `<br>${esc(a)}`).join("")}
       ${fin && res.diagnostico ? `<br>Se guardó la pantalla que vio el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(res.diagnostico)}">descargar diagnóstico</a>` : " (lo descarga el administrador)"}. ` : ""}</div>`;
+    if ($("#fpDet")) $("#fpDet").onclick = async () => { try { await api("/api/factprof/job/detener", { json: { id: jid } }); toast("Se detiene al terminar el paso en curso"); } catch (e) { fallo(e); } };
     if (!fin && FP.sub === "SEROS" && !FP.factura && (fpSeguir.n = (fpSeguir.n || 0) + 1) % 8 === 0) {      // SEROS va guardando: se refresca la lista cada tanto
       const r = await api("/api/factprof/facturas?seccion=SEROS"); const cuerpo = $("#vista tbody");
-      if (r.filas.length && (!cuerpo || cuerpo.querySelectorAll("tr[data-id]").length !== r.filas.length)) { FP.jobVivo = jid; return asRecargar(); }
+      if (r.filas.length && (!cuerpo || cuerpo.querySelectorAll("tr[data-id]").length !== r.filas.length)) return asRecargar();
     }
-    if (fin) { FP.jobVivo = null; clearInterval(S.pollBot); if (res.nuevas && res.nuevas.length) { const h = caja.innerHTML; await asRecargar(); if ($("#fpJob")) $("#fpJob").innerHTML = h; } }
+    if (fin) { clearInterval(S.pollBot); if (res.nuevas && res.nuevas.length) { const h = caja.innerHTML; await asRecargar(); if ($("#fpJob")) $("#fpJob").innerHTML = h; } }
   };
   pintar().catch(fallo); S.pollBot = setInterval(() => pintar().catch(() => {}), 2500);
 }

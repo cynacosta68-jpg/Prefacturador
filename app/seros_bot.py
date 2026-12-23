@@ -43,7 +43,8 @@ JS_PAGOS = r"""() => {
     if ((rojo && !verde) || (x && !ok && !verde)) return 'no';
     if ((verde && !rojo) || (ok && !x && !rojo)) return 'si';
     return '?'; };
-  for (const t of document.querySelectorAll('table')) {
+  if (/buscar-pagos/i.test(location.href)) return null;
+  for (const t of document.querySelectorAll('table')) { if (!/comprobante/i.test(t.innerText || '')) continue;
     let cab = [...t.querySelectorAll('thead tr')]; if (!cab.length) cab = [...t.querySelectorAll('tr')].filter(r => r.querySelector('th'));
     if (!cab.length) continue;
     const g = [];
@@ -209,8 +210,38 @@ def _miembros(page):
     return junta
 
 
-def _elegir(page, desc, nombre, cuit):
-    """Clic en el prestador. Si hay un campo «Filtrar por…», lo usa para que la fila quede a la vista."""
+# Clic sobre el prestador desde la página: sube desde el texto con su CUIT hasta el primer elemento que responde al clic.
+JS_CLIC_MIEMBRO = r"""(a) => { const [cuit, modo] = a; const hojas = [...document.querySelectorAll('body *')].filter(e => e.offsetParent !== null && !e.children.length && (e.textContent || '').includes(cuit));
+  let e = hojas[0]; if (!e) { const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); let n; while ((n = tw.nextNode())) if (n.nodeValue.includes(cuit) && n.parentElement.offsetParent !== null) { e = n.parentElement; break; } }
+  if (!e) return '';
+  const cad = []; let x = e, blanco = null;
+  for (let i = 0; i < 7 && x && x !== document.body; i++, x = x.parentElement) { const s = getComputedStyle(x); cad.push(x.tagName.toLowerCase() + (x.className && typeof x.className === 'string' ? '.' + x.className.trim().split(/\s+/).slice(0, 3).join('.') : '') + (s.cursor === 'pointer' ? '*' : ''));
+    if (!blanco && (s.cursor === 'pointer' || /^(button|a|li|tr)$/i.test(x.tagName) || x.getAttribute('role') === 'button' || x.hasAttribute('tabindex'))) blanco = x; }
+  const fila = blanco || e.parentElement || e;
+  if (modo === 'fila') { fila.scrollIntoView({ block: 'center' }); ['mousedown', 'mouseup', 'click'].forEach(t => fila.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }))); }
+  if (modo === 'boton') { const b = (fila.closest('tr, li, .row, .card, [class*=item]') || fila).querySelector('button, a, fa-icon, i, svg, input[type=radio], input[type=checkbox]'); if (!b) return ''; b.scrollIntoView({ block: 'center' }); b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); }
+  return cad.join(' < '); }"""
+
+# ¿Quedó un prestador elegido? Se ve su tabla de pagos o el botón «Quitar».
+JS_ELEGIDO = r"""() => !/buscar-pagos/i.test(location.href) && ([...document.querySelectorAll('table')].some(t => /comprobante/i.test(t.innerText || ''))
+  || [...document.querySelectorAll('button, a, span')].some(e => e.offsetParent !== null && /^\s*(x\s*)?quitar\s*$/i.test(e.innerText || '')))"""
+
+
+def _elegido(page, espera=2.5):
+    fin = time.time() + espera
+    while time.time() < fin:
+        try:
+            if page.evaluate(JS_ELEGIDO) or _ver(page, SIN_PAGOS):
+                return True
+        except Exception:
+            pass
+        time.sleep(0.25)
+    return False
+
+
+def _elegir(page, desc, nombre, cuit, notas=None):
+    """Elige el prestador en «Miembros Asociación» y comprueba que quedó elegido. Prueba varias formas de hacer clic.
+    Devuelve la forma que funcionó, o '' si ninguna."""
     try:
         filtro = page.locator("input[placeholder*='iltrar' i]").locator("visible=true")
         if filtro.count():
@@ -224,10 +255,29 @@ def _elegir(page, desc, nombre, cuit):
             if v.count():
                 v.first.scroll_into_view_if_needed(timeout=3000)
                 v.first.click(timeout=5000)
-                return True
+                if _elegido(page):
+                    return "texto"
+                break
         except Exception:
             continue
-    return False
+    for modo in ("fila", "boton"):
+        try:
+            cad = page.evaluate(JS_CLIC_MIEMBRO, [cuit, modo])
+        except Exception:
+            cad = ""
+        if cad and notas is not None and not notas:
+            notas.append(cad)
+        if cad and _elegido(page):
+            return modo
+    try:                                     # último intento: doble clic sobre el texto
+        v = page.get_by_text(re.compile(r"CUIT\s*" + cuit)).locator("visible=true")
+        if v.count():
+            v.first.dblclick(timeout=5000)
+            if _elegido(page):
+                return "doble"
+    except Exception:
+        pass
+    return ""
 
 
 def _pagos(page):
@@ -245,10 +295,6 @@ def _pagos(page):
                 break
         if intento >= 6 and intento % 3 == 0 and _ver(page, SIN_PAGOS):
             break
-        if intento == 8 and not datos:
-            _clic(page, r"buscar\s+pagos")
-        if intento == 16 and not datos:
-            _clic(page, r"buscar")
         if intento >= 24 and visto and not _ver(page, r"(cargando|espere|buscando)"):
             break                    # hay tabla, pasó un buen rato y sigue vacía: no tiene pagos
         time.sleep(0.5)
@@ -277,7 +323,7 @@ def _pagos(page):
     return datos["cols"] if datos else None, list(junta.values())
 
 
-def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_encontrar=None):
+def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_encontrar=None, cancelado=None):
     """desde: «AAAA-MM»; se toman los pagos cuya orden de egreso es de ese mes en adelante.
     Devuelve {"filas": [{nombre, codigo, cuit, pedido, orden, fecha, concepto, bruto}], "avisos": [...], "error": str|None, "diagnostico": archivo|""}.
     Si se corta a mitad de camino, devuelve igual lo que llegó a leer."""
@@ -305,15 +351,27 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
             if not activos:
                 raise RuntimeError("La lista de prestadores no tiene ninguno activo.")
             muestra, ilegibles = [], 0
+            notas, formas, no_elegidos = [], {}, 0
             dudosas, sin_tabla, cuenta = 0, [], {"filas": 0, "no": 0, "si": 0, "viejas": 0, "con_tabla": 0}
             for n, desc in enumerate(activos):
+                if cancelado and cancelado():
+                    res["detenido"] = True
+                    res["avisos"].append(f"Detenido a pedido: se recorrieron {n} de {len(activos)} prestadores. Lo encontrado hasta ahí quedó guardado.")
+                    break
                 m = re.match(RE_MIEMBRO, desc, re.I)
                 nombre, codigo, cuit = m.group(1).strip(), re.sub(r"\s", "", m.group(2)), m.group(3)
                 progreso(f"{nombre} ({n + 1}/{len(activos)})…", 0.1 + 0.88 * n / len(activos))
                 if n and not _abrir_miembros(page):
                     raise RuntimeError("Se perdió la lista de prestadores a mitad del recorrido.")
-                if not _elegir(page, desc, nombre, cuit):
-                    sin_tabla.append(nombre)
+                forma = _elegir(page, desc, nombre, cuit, notas)
+                formas[forma or "ninguna"] = formas.get(forma or "ninguna", 0) + 1
+                if not forma:
+                    no_elegidos += 1
+                    if not res["diagnostico"]:       # la lista tal como quedó, para ver cómo se elige un prestador
+                        res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-lista-{sello}.html")
+                    if no_elegidos >= 6 and no_elegidos == n + 1:
+                        raise RuntimeError("No pude elegir a ningún prestador de «Miembros Asociación»: la extranet no responde al clic como se esperaba. "
+                                           "Quedó guardada la pantalla para ajustarlo.")
                     continue
                 cols, filas = _pagos(page)
                 if cols is None:
@@ -361,6 +419,9 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
             pass
             res["avisos"].append(f"Prestadores con tabla de pagos: {cuenta['con_tabla']} · filas leídas: {cuenta['filas']} · con cruz roja: {cuenta['no']} "
                                  f"(de meses anteriores al pedido: {cuenta['viejas']}) · con tilde verde: {cuenta['si']}")
+            res["avisos"].append("Cómo se eligió cada prestador: " + " · ".join(f"{k}: {v}" for k, v in formas.items()) + (f" · fila de la lista: {notas[0][:300]}" if notas else ""))
+            if no_elegidos:
+                res["avisos"].append(f"No pude elegir a {no_elegidos} prestador(es) en la lista.")
             if ilegibles:
                 res["avisos"].append(f"En {ilegibles} fila(s) con cruz roja no pude leer el concepto o el Bruto: no las tomé.")
             if dudosas:
