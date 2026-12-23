@@ -146,7 +146,7 @@ function cambiarClave(obligatorio) {
 /* Pantalla de inicio: se elige la obra social y recién ahí aparece el menú estándar. */
 async function iniciar() {
   clearInterval(S.pollBot);
-  fetch("/api/health").then(r => r.json()).then(j => { if (j.version) $("#version").textContent = "Versión " + j.version; }).catch(() => {});
+  verVersion();
   try { S.me = await api("/api/me"); } catch (e) { return mostrarLogin(); }
   S.os = null; S.modo = null;
   pantalla("inicio");
@@ -1633,3 +1633,18 @@ VISTAS.financiadores = async () => {
 
 
 iniciar();
+
+/* Versión en pantalla. Si el servidor se actualizó mientras la página estaba abierta, la página sigue con el código viejo: se avisa para recargar. */
+let VERSION_PAGINA = null;
+function verVersion() {
+  fetch("/api/health").then(r => r.json()).then(j => {
+    if (!j.version || !$("#version")) return;
+    if (!VERSION_PAGINA) { VERSION_PAGINA = j.version; $("#version").textContent = "Versión " + j.version; return; }
+    if (j.version === VERSION_PAGINA) return;
+    $("#version").innerHTML = `Hay una versión nueva (${esc(j.version)}) · <button class="btn mini primario" id="recargarVersion">Actualizar la página</button>`;
+    $("#version").classList.add("nueva");
+    $("#recargarVersion").onclick = () => location.reload();
+  }).catch(() => {});
+}
+setInterval(verVersion, 120000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) verVersion(); });

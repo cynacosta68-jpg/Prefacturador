@@ -440,3 +440,4 @@ small.rojo{color:var(--mal)}
 
 .fpComp{margin:6px 0 2px}.fpArch li{border-bottom:1px solid var(--linea,#e3e7ee);padding:8px 0 10px}.fpArch li:last-child{border-bottom:0}.fpArch li .btn.mini{margin-left:8px}
 .ncPaso{border-top:1px solid var(--linea,#e3e7ee);margin-top:14px;padding-top:4px}.ncPaso .barra{margin-top:10px}
+#version.nueva{z-index:60;background:var(--navy,#2c4268);color:#fff;padding:8px 12px;border-radius:8px;pointer-events:auto;opacity:1;font-size:12.5px;box-shadow:0 4px 14px rgba(0,0,0,.18)}#version.nueva .btn{margin-left:6px}

@@ -5,6 +5,7 @@ por mail; la responde con el comprobante adjunto (o lo sube el analista) y reci�
 Estados de cada fila: Pendiente → Solicitada → Confeccionada → Completada. Cada paso queda en la trazabilidad."""
 import hashlib
 import io
+import json
 import os
 import re
 import secrets
@@ -72,6 +73,8 @@ def preparar():
                 c.execute(s)
         c.execute("INSERT OR IGNORE INTO fp_config(clave, valor) VALUES ('tope_fce', ?)", (TOPE_FCE_INICIAL,))
         tiene = {r[1] for r in c.execute("PRAGMA table_info(fp_archivos)")}
+        if "detalle" not in {r[1] for r in c.execute("PRAGMA table_info(fp_items)")}:      # SEROS: la fila tal como está en la extranet
+            c.execute("ALTER TABLE fp_items ADD COLUMN detalle TEXT")
         for col in ("tipo", "pto_venta", "nro_comp", "concepto", "lectura"):       # datos leídos del comprobante
             if col not in tiene:
                 c.execute(f"ALTER TABLE fp_archivos ADD COLUMN {col} TEXT")
@@ -319,7 +322,7 @@ def agregar_seros(filas, usuario):
     identificada por su pedido y el CUIT. Devuelve {"nuevas": ["SEROS 10/2026 (+3)", …], "agregadas": n, "sin_padron": n}."""
     padron = {_re_d(p["cuit"]): p["cuenta"] for p in db.q("SELECT cuenta, cuit FROM as_profesionales") if _re_d(p["cuit"])}
     fuera = descartadas("SEROS")
-    por_mes, sin_padron = {}, set()
+    por_mes, sin_padron, detalles = {}, set(), {}
     for f in filas:
         total = importe(f.get("bruto"))
         m = re.fullmatch(r"(\d{2})/(\d{4})", str(f.get("concepto") or ""))
@@ -332,6 +335,8 @@ def agregar_seros(filas, usuario):
         por_mes.setdefault((m.group(2), m.group(1)), {})[clave] = {
             "profesional": _txt(f.get("nombre"), 160), "matricula": (padron.get(cuit) or _txt(f.get("codigo"), 20)).upper(), "resp_fiscal": clave,
             "exento": total, "gravado": 0.0, "iva": 0.0, "debitado": 0.0, "total": total}
+        if isinstance(f.get("detalle"), dict):
+            detalles[((m.group(2), m.group(1)), clave)] = json.dumps({k: _txt(v, 200) for k, v in list(f["detalle"].items())[:24]}, ensure_ascii=False)
     nuevas, agregadas = [], 0
     for (anio, mes), items in sorted(por_mes.items()):
         numero = f"SEROS {mes}/{anio}"
@@ -356,6 +361,10 @@ def agregar_seros(filas, usuario):
                 c.execute("UPDATE fp_facturas SET total_cobrar=?, total_facturado=? WHERE id=?", (suma, suma, ya["id"]))
                 nuevas.append(f"{numero} (+{len(faltan)})")
                 agregadas += len(faltan)
+    with db.tx() as c:           # la fila completa de la extranet, también para las que ya estaban relevadas
+        for ((anio, mes), clave), det in detalles.items():
+            c.execute("UPDATE fp_items SET detalle=? WHERE resp_fiscal=? AND factura_id=(SELECT id FROM fp_facturas WHERE seccion='SEROS' AND numero=?)",
+                      (det, clave, f"SEROS {mes}/{anio}"))
     return {"nuevas": nuevas, "agregadas": agregadas, "sin_padron": len(sin_padron)}
 
 
@@ -401,7 +410,7 @@ def detalle_factura(fid):
     for a in db.q("SELECT a.id, a.item_id, a.nombre, a.bytes, a.fecha, a.origen FROM fp_archivos a JOIN fp_items i ON i.id=a.item_id WHERE i.factura_id=? ORDER BY a.id", (fid,)):
         arch.setdefault(a["item_id"], []).append(a)
     items = db.q("SELECT id, profesional, matricula, resp_fiscal, exento, gravado, iva, debitado, total, estado, tipo_comp, mail, solicitada, solicitudes, mail_estado,"
-                 " confeccionada, origen_comp, completada, presentacion_id, lote, token_vence FROM fp_items WHERE factura_id=? ORDER BY profesional, id", (fid,))
+                 " confeccionada, origen_comp, completada, presentacion_id, lote, token_vence, detalle FROM fp_items WHERE factura_id=? ORDER BY profesional, id", (fid,))
     codigos = {p["id"]: p["codigo"] for p in db.q("SELECT id, codigo FROM fp_presentaciones")}
     for i in items:
         m = mails.get((i["matricula"] or "").upper(), "")
@@ -411,6 +420,10 @@ def detalle_factura(fid):
         i["tipo_auto"] = _tipo_auto(f["seccion"], i["total"], tope)
         i["archivos"] = arch.get(i["id"], [])
         i["presentacion"] = codigos.get(i["presentacion_id"], "")
+        try:
+            i["detalle"] = json.loads(i["detalle"]) if i["detalle"] else None
+        except ValueError:
+            i["detalle"] = None
     f["suma"] = round(sum(i["total"] for i in items), 2)
     f["cuadra"] = abs(f["suma"] - f["total_cobrar"]) < 0.05
     return {"factura": f, "items": items, "seccion": config()["secciones"][f["seccion"]], "tope_fce": tope}

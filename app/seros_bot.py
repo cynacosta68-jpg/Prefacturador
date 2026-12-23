@@ -84,6 +84,11 @@ JS_MUESTRA = r"""() => { for (const t of document.querySelectorAll('table')) { i
 RE_PLATA = re.compile(r"^-?\$?\s?[\d.]+,\d{2}$")
 
 
+# Columnas de «Resumen de Pagos Realizados», en el orden de la pantalla (sin la marca ni los botones del final).
+COLUMNAS = ("beneficiario", "pedido", "oe_nro", "oe_fecha", "fecha_gasto", "expediente", "concepto", "bruto", "honorarios", "gastos", "adelanto",
+            "pagado_total", "fecha_pago", "issys", "ganancias", "ibrutos", "embargos", "adelanto_pagado", "neto", "porcentaje")
+
+
 def _leer_fila(c):
     """Datos de una fila de pagos por lo que trae cada celda: el Bruto es el primer importe, el concepto (mes/año) la celda anterior,
     y antes de eso vienen el pedido, la orden de egreso y su fecha. Devuelve None si la fila no tiene esa forma."""
@@ -96,7 +101,16 @@ def _leer_fila(c):
     antes = c[:i - 1]
     numeros = [x for x in antes if re.fullmatch(r"\d+/\d{4}", x)]
     fm = next((m for m in (re.fullmatch(r"(\d{1,2})/(\d{1,2})/(\d{4})", x) for x in antes) if m), None)
-    return {"bruto": c[i], "concepto": f"{int(per.group(1)):02d}/{per.group(2)}", "fecha": fm.group(0) if fm else "",
+    # La fila completa, con las columnas de la pantalla de la extranet: seis datos antes del concepto y trece importes después.
+    b = next((k for k, x in enumerate(antes) if len(x) > 20 or "CUIT" in x.upper()), None)
+    medio = antes[b + 1:] if b is not None else []
+    if len(medio) != 5:          # si no vienen las cinco celdas esperadas, se ubican por su forma
+        fechas = [x for x in antes if re.fullmatch(r"\d{1,2}/\d{1,2}/\d{4}", x)]
+        medio = [numeros[0] if numeros else "", numeros[1] if len(numeros) > 1 else "", fechas[0] if fechas else "", fechas[1] if len(fechas) > 1 else "",
+                 numeros[2] if len(numeros) > 2 else ""]
+    despues = (c[i:i + 13] + [""] * 13)[:13]
+    celdas = dict(zip(COLUMNAS, [antes[b] if b is not None else ""] + medio + [c[i - 1]] + despues))
+    return {"celdas": celdas, "bruto": c[i], "concepto": f"{int(per.group(1)):02d}/{per.group(2)}", "fecha": fm.group(0) if fm else "",
             "pedido": numeros[0] if numeros else "", "orden": numeros[1] if len(numeros) > 1 else "",
             "mes_orden": f"{fm.group(3)}-{int(fm.group(2)):02d}" if fm else f"{per.group(2)}-{int(per.group(1)):02d}"}
 
@@ -414,7 +428,7 @@ def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True, al_enc
                     if desde and d["mes_orden"] < desde:
                         cuenta["viejas"] += 1
                         continue
-                    res["filas"].append({"nombre": nombre, "codigo": codigo, "cuit": cuit, **{k: d[k] for k in ("bruto", "concepto", "fecha", "pedido", "orden")}})
+                    res["filas"].append({"nombre": nombre, "codigo": codigo, "cuit": cuit, "detalle": d["celdas"], **{k: d[k] for k in ("bruto", "concepto", "fecha", "pedido", "orden")}})
                 if al_encontrar and len(res["filas"]) > antes_n:      # lo encontrado se va guardando: se ve en la app sin esperar al final
                     try:
                         al_encontrar(res["filas"][antes_n:])

@@ -11,7 +11,9 @@ RE_CORTE = re.compile(r"(subtotal\s*:|importe\s+neto|importe\s+otros|importe\s+t
 # Palabras de la fila de encabezados del detalle (pueden salir partidas en varios renglones).
 RE_ENCAB = re.compile(r"^(\s*(c[oó]digo|producto\s*/\s*servicio|cantidad|u\.?\s*medida|medida|u\.|precio\s*unit\.?|precio|unit\.?|%\s*bonif\.?|imp\.?\s*bonif\.?|bonif\.?|%|"
                       r"subtotal(\s*c/\s*iva)?|c/\s*iva|al[ií]cuota(\s*iva)?|iva)\s*)+$", re.I)
-RE_NUMEROS = re.compile(r"(\s+(\d[\d.]*,\d{1,2}%?|\d+%|unidad(es)?|otras unidades|kilogramos|horas?|u\.))+\s*$", re.I)
+UNIDAD = r"(otras\s+unidades|otras|unidad(es)?|kilogramos|litros|metros|horas?|u\.)"
+RE_NUMEROS = re.compile(r"(\s+(\d[\d.]*,\d{1,2}%?|\d+%|" + UNIDAD + r"))+\s*$", re.I)      # cantidades, unidad e importes al final del renglón
+RE_SOLO_NUM = re.compile(r"^(\s*(\d{1,6}|\d[\d.]*,\d{1,2}%?|\d+%|" + UNIDAD + r"))+\s*$", re.I)  # renglón que solo trae código, cantidades o unidad
 
 
 def _texto(contenido):
@@ -36,7 +38,9 @@ def _concepto(texto):
         if not l or (not empezo and RE_ENCAB.match(l)):
             continue
         empezo = True
-        l = RE_NUMEROS.sub("", l)
+        if RE_SOLO_NUM.match(l):
+            continue
+        l = RE_NUMEROS.sub("", " " + l).strip()
         l = re.sub(r"^\d{1,6}\s+(?=\D)", "", l)           # código al principio
         if l and not re.fullmatch(r"[\d.,%\s$-]+", l) and not RE_ENCAB.match(l):
             lineas.append(l)

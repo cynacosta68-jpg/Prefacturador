@@ -162,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 38"
+VERSION = "23/12/2026 · 41"
 
 
 @app.get("/api/health")
@@ -2433,7 +2433,7 @@ def _index_con_version():
     el navegador baja la versión nueva en lugar de seguir usando la que tenía guardada."""
     with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
         html = f.read()
-    for nombre in ("app.js", "atencion.js", "app.css"):
+    for nombre in ("app.js", "atencion.js", "factprof.js", "app.css"):
         with open(os.path.join(STATIC, nombre), "rb") as f:
             huella = hashlib.sha256(f.read()).hexdigest()[:12]
         html = html.replace(f"/static/{nombre}", f"/static/{nombre}?v={huella}")

@@ -119,6 +119,12 @@ async function fpComposicion() {
   const d = await api("/api/factprof/facturas/" + FP.factura), f = d.factura, sec = d.seccion, its = d.items, portal = sec.presentacion === "portal";
   FP.sel = new Set([...FP.sel].filter(id => its.some(i => i.id === id)));
   const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
+  const COLS_COMP = [{ k: "sel", t: "", f: i => (i.estado === "Completada" && f.seccion !== "MEDIFE") || i.total <= 0 ? "" : `<input type="checkbox" data-fsel="${i.id}" aria-label="Tildar ${esc(i.profesional)}" ${FP.sel.has(i.id) ? "checked" : ""}>` },
+      { k: "profesional", t: "Profesional", f: i => esc(i.profesional) + (i.en_padron ? (i.mail_padron ? "" : `<small class="rojo">Sin mail en el padrón</small>`) : `<small class="rojo">No está en el padrón</small>`) },
+      { k: "matricula", t: "Matrícula" }, { k: "resp_fiscal", t: "Resp. fiscal" }, { k: "exento", t: "Exento", num: true, f: i => pesos(i.exento) }, { k: "gravado", t: "Gravado", num: true, f: i => pesos(i.gravado) },
+      { k: "iva", t: "IVA", num: true, f: i => pesos(i.iva) }, { k: "debitado", t: "Debitado", num: true, f: i => pesos(i.debitado) }, { k: "total", t: "Total a cobrar", num: true, f: i => `<b>${pesos(i.total)}</b>` },
+      { k: "tipo", t: "Comprobante", f: i => esc((i.tipo_comp || i.tipo_auto).replace("Factura de crédito electrónica (FCE)", "FCE")) },
+      { k: "estado", t: "Estado", f: i => i.total <= 0 ? `<span class="suave">Sin importe a facturar</span>` : fpEstado(i) + (i.nc ? ` <span class="et info">NC: ${esc(i.nc)}</span>` : "") + (i.estado === "Solicitada" ? `<small>${asFecha(i.solicitada)}${i.solicitudes > 1 ? " · " + i.solicitudes + " solicitudes" : ""}</small>` : i.presentacion ? `<small>${esc(i.presentacion)}${i.lote ? " · lote " + esc(i.lote) : ""}</small>` : "") }];
   $("#vista").innerHTML = `<div class="barra"><button class="btn" id="fpVolver">← Volver a ${esc(sec.nombre)}</button>
       ${its.every(i => i.estado === "Pendiente") ? `<button class="btn peligro" id="fpBorrar">Eliminar esta factura</button>` : ""}</div>
     <div class="tarjeta"><div class="asCab"><h3>${f.seccion === "SEROS" ? esc(f.numero) : "Factura " + esc(f.numero)}</h3>${f.cuadra ? `<span class="et ok">La composición cuadra</span>` : `<span class="et mal">No cuadra</span>`}</div>
@@ -131,12 +137,7 @@ async function fpComposicion() {
         : `<button class="btn" id="fpZip" disabled>Descargar ZIP</button><button class="btn ok" id="fpEnv" disabled>Zipear y enviar</button>`}
       ${f.seccion === "MEDIFE" ? `<button class="btn" id="fpNc" disabled>Analizar débitos</button>` : ""}
       <span class="suave" id="fpCuenta"></span></div>
-    ${tabla([{ k: "sel", t: "", f: i => (i.estado === "Completada" && f.seccion !== "MEDIFE") || i.total <= 0 ? "" : `<input type="checkbox" data-fsel="${i.id}" aria-label="Tildar ${esc(i.profesional)}" ${FP.sel.has(i.id) ? "checked" : ""}>` },
-      { k: "profesional", t: "Profesional", f: i => esc(i.profesional) + (i.en_padron ? (i.mail_padron ? "" : `<small class="rojo">Sin mail en el padrón</small>`) : `<small class="rojo">No está en el padrón</small>`) },
-      { k: "matricula", t: "Matrícula" }, { k: "resp_fiscal", t: "Resp. fiscal" }, { k: "exento", t: "Exento", num: true, f: i => pesos(i.exento) }, { k: "gravado", t: "Gravado", num: true, f: i => pesos(i.gravado) },
-      { k: "iva", t: "IVA", num: true, f: i => pesos(i.iva) }, { k: "debitado", t: "Debitado", num: true, f: i => pesos(i.debitado) }, { k: "total", t: "Total a cobrar", num: true, f: i => `<b>${pesos(i.total)}</b>` },
-      { k: "tipo", t: "Comprobante", f: i => esc((i.tipo_comp || i.tipo_auto).replace("Factura de crédito electrónica (FCE)", "FCE")) },
-      { k: "estado", t: "Estado", f: i => i.total <= 0 ? `<span class="suave">Sin importe a facturar</span>` : fpEstado(i) + (i.nc ? ` <span class="et info">NC: ${esc(i.nc)}</span>` : "") + (i.estado === "Solicitada" ? `<small>${asFecha(i.solicitada)}${i.solicitudes > 1 ? " · " + i.solicitudes + " solicitudes" : ""}</small>` : i.presentacion ? `<small>${esc(i.presentacion)}${i.lote ? " · lote " + esc(i.lote) : ""}</small>` : "") }],
+    ${tabla(f.seccion === "SEROS" ? fpColsSeros() : COLS_COMP,
     its, { vacio: "Sin filas.", acciones: i => `${i.estado !== "Completada" ? `<button class="btn mini" data-adj="${i.id}">${i.archivos.length ? "Otro archivo" : "Adjuntar factura"}</button> ` : ""}<button class="btn mini" data-traza="${i.id}">Ver</button>` })}`;
   $("#fpVolver").onclick = () => { FP.factura = null; asRecargar(); };
   if ($("#fpBorrar")) $("#fpBorrar").onclick = async () => {
@@ -397,4 +398,17 @@ async function ncGestion(id) {
   $$("[data-ncres]").forEach(b => b.onclick = async () => { try { await api(`/api/factprof/nc/${id}/reclamo`, { json: { resultado: b.dataset.ncres } }); hecho(b.dataset.ncres === "aceptado" ? "Gestión finalizada" : "El débito queda firme: solicitá la NC"); } catch (x) { err(x.message); } });
   if ($("#ncSolicitar")) $("#ncSolicitar").onclick = async () => { try { await api(`/api/factprof/nc/${id}/solicitar`, { json: { tipo: $("#ncTipo").value } }); hecho("Nota de crédito solicitada al profesional"); } catch (x) { err(x.message); } };
   if ($("#ncEnviada")) $("#ncEnviada").onclick = async () => { try { await api(`/api/factprof/nc/${id}/enviada`, { json: {} }); hecho("Gestión finalizada"); } catch (x) { err(x.message); } };
+}
+
+/* SEROS: las columnas del detalle son las de «Resumen de Pagos Realizados» de la extranet, en el mismo orden. */
+function fpColsSeros() {
+  const d = (k, t, num) => ({ k, t, num, f: i => esc((i.detalle || {})[k] || (k === "beneficiario" ? i.profesional : k === "bruto" ? pesos(i.total).replace("$ ", "") : "—")) });
+  return [{ k: "sel", t: "", f: i => i.estado === "Completada" || i.total <= 0 ? "" : `<input type="checkbox" data-fsel="${i.id}" aria-label="Tildar ${esc(i.profesional)}" ${FP.sel.has(i.id) ? "checked" : ""}>` },
+    { k: "beneficiario", t: "Beneficiario", f: i => esc((i.detalle || {}).beneficiario || i.profesional) + (i.en_padron ? (i.mail_padron ? "" : `<small class="rojo">Sin mail en el padrón</small>`) : `<small class="rojo">No está en el padrón</small>`) },
+    d("pedido", "Nro pedido actuación"), d("oe_nro", "Orden egreso · Nro"), d("oe_fecha", "Orden egreso · Fecha"), d("fecha_gasto", "Orden egreso · Fecha gasto"), d("expediente", "Expediente"), d("concepto", "Concepto"),
+    d("bruto", "Bruto ($)", true), d("honorarios", "Honorarios ($)", true), d("gastos", "Gastos ($)", true), d("adelanto", "Adelanto On Line ($)", true),
+    d("pagado_total", "Pagado · Total ($)", true), d("fecha_pago", "Fecha pago"), d("issys", "ISSyS ($)", true), d("ganancias", "Ganancias ($)", true), d("ibrutos", "I. brutos ($)", true),
+    d("embargos", "Embargos y cesiones ($)", true), d("adelanto_pagado", "Adelanto On Line ($)", true), d("neto", "Neto ($)", true), d("porcentaje", "Porcentaje pago", true),
+    { k: "presento", t: "Presentó comprobantes por total", f: () => `<span class="rojo" title="No presentó">✕</span>` },
+    { k: "estado", t: "Estado", f: i => fpEstado(i) + (i.estado === "Solicitada" ? `<small>${asFecha(i.solicitada)}${i.solicitudes > 1 ? " · " + i.solicitudes + " solicitudes" : ""}</small>` : i.presentacion ? `<small>${esc(i.presentacion)}</small>` : "") }];
 }
