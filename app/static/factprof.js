@@ -18,17 +18,24 @@ VISTAS.fp_relevar = async () => {
   $("#vista").innerHTML = `<div class="asPest" role="tablist">${Object.entries(S_).map(([k, s]) => `<button role="tab" aria-selected="${k === FP.sub}" data-fsub="${k}" class="${k === FP.sub ? "activo" : ""}">${esc(s.nombre)}</button>`).join("")}</div>
     ${faltan ? `<div class="aviso">Faltan los datos fiscales de ${esc(sec.nombre)} (CUIT, condición fiscal y razón social). Cargalos en Configuración: van en el mail de solicitud de factura.</div>` : ""}
     ${FP.cfg.mail_configurado ? "" : `<div class="aviso">El envío de mails no está configurado: no se van a poder solicitar facturas ni enviar presentaciones.</div>`}
-    <div class="barra">${FP.sub === "SEROS" ? `<a class="btn" href="${esc(sec.portal)}" target="_blank" rel="noopener noreferrer">Abrir la extranet de SEROS</a>` : `<button class="btn primario" id="fpRel">Iniciar relevamiento</button>`}
+    <div class="barra"><button class="btn primario" id="fpRel">Iniciar relevamiento</button>${FP.sub === "SEROS" ? ` <a class="btn" href="${esc(sec.portal)}" target="_blank" rel="noopener noreferrer">Abrir la extranet de SEROS</a>` : ""}
       <button class="btn" id="fpMan">Cargar ${FP.sub === "SEROS" ? "relevamiento" : "factura"} a mano</button>
-      <span class="suave">${FP.sub === "SEROS" ? "SEROS se releva desde su extranet: por ahora se carga a mano." : `EVWEB · obra social ${esc(sec.codigo)} · facturas emitidas en el mes · no duplica las ya cargadas`}</span></div>
-    ${FP.sub === "SEROS" ? "" : fpAuto(FP.cfg, FP.sub)}
+      <span class="suave">${FP.sub === "SEROS" ? "Extranet del ISSyS · prestadores que no están de baja · pagos sin comprobante presentado (columna Bruto)" : `EVWEB · obra social ${esc(sec.codigo)} · facturas emitidas en el mes · no duplica las ya cargadas`}</span></div>
+    ${fpAuto(FP.cfg, FP.sub)}
     <div id="fpJob"></div>
     ${tabla([{ k: "numero", t: FP.sub === "SEROS" ? "Relevamiento" : "Factura" }, { k: "os_nombre", t: "Obra social" }, { k: "presentacion", t: "Presentación", f: f => asFecha(f.presentacion) },
       { k: "emision", t: "Emisión", f: f => asFecha(f.emision) }, { k: "vencimiento", t: "Vencimiento", f: f => asFecha(f.vencimiento) },
       { k: "total_cobrar", t: "Total a cobrar", num: true, f: f => pesos(f.total_cobrar) + (f.cuadra ? "" : ` <span class="et mal" title="La suma de la composición es ${pesos(f.suma)}">No cuadra</span>`) },
       { k: "filas", t: "Profesionales", num: true }, { k: "est", t: "Pend. · Solic. · Conf. · Compl.", f: f => `${f.estados.Pendiente} · ${f.estados.Solicitada} · ${f.estados.Confeccionada} · ${f.estados.Completada}` + (f.vencidas ? ` <span class="et mal">${f.vencidas} sin respuesta</span>` : "") },
       { k: "avance", t: "Avance", f: f => fpAvance(f.avance) }], r.filas,
-    { vacio: FP.sub === "SEROS" ? "Todavía no hay relevamientos de SEROS." : "Todavía no hay facturas relevadas. Usá «Iniciar relevamiento» o cargá una a mano.", acciones: f => `<button class="btn mini" data-fac="${f.id}">Ver composición</button>` })}`;
+    { vacio: FP.sub === "SEROS" ? "Todavía no hay relevamientos de SEROS." : "Todavía no hay facturas relevadas. Usá «Iniciar relevamiento» o cargá una a mano.", acciones: f => `<button class="btn mini" data-fac="${f.id}">Ver composición</button>${f.estados.Pendiente === f.filas ? ` <button class="btn mini peligro" data-fdel="${f.id}" data-num="${esc(f.numero)}">Eliminar</button>` : ""}` })}
+    ${(FP.cfg.descartadas[FP.sub] || []).length ? `<p class="suave">Eliminadas, el relevamiento no las vuelve a traer: ${esc(FP.cfg.descartadas[FP.sub].join(", "))}. <button class="btn mini" id="fpRest">Permitir que vuelvan a traerse</button></p>` : ""}`;
+  $$("[data-fdel]").forEach(b => b.onclick = async e => {
+    e.stopPropagation();
+    if (!await confirmar(`¿Eliminar la factura ${b.dataset.num}? El relevamiento no la va a volver a traer.`, "Eliminar", "peligro")) return;
+    try { await api("/api/factprof/facturas/" + b.dataset.fdel, { method: "DELETE" }); toast("Factura eliminada"); asRecargar(); } catch (err) { fallo(err); }
+  });
+  if ($("#fpRest")) $("#fpRest").onclick = async () => { await api("/api/factprof/descartadas/restaurar", { json: { seccion: FP.sub } }); toast("En el próximo relevamiento se vuelven a traer"); asRecargar(); };
   $$("[data-fsub]").forEach(b => b.onclick = () => { FP.sub = b.dataset.fsub; asRecargar(); });
   $$("[data-fac]").forEach(b => b.onclick = () => { FP.factura = +b.dataset.fac; FP.sel = new Set(); asRecargar(); });
   $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { FP.factura = +tr.dataset.id; FP.sel = new Set(); asRecargar(); });
@@ -38,19 +45,21 @@ VISTAS.fp_relevar = async () => {
 
 function fpAuto(c, k) {
   const a = c.auto[k] || {}, ult = a.fecha ? `Última actualización ${esc(a.modo)}: ${asFecha(a.fecha.slice(0, 10))} ${esc(a.fecha.slice(11, 16))} · ${esc(a.texto)}` : "Todavía no se actualizó.";
-  if (c.evweb.pausa) return `<div class="aviso">La actualización diaria está en pausa: ${esc(c.evweb.pausa)}</div><p class="suave">${ult}</p>`;
-  return `<p class="suave">${c.evweb.usuario ? "Se actualiza sola todos los días con las facturas emitidas en el mes." : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>`;
+  const acc = k === "SEROS" ? c.seros : c.evweb;
+  if (acc.pausa) return `<div class="aviso">La actualización diaria está en pausa: ${esc(acc.pausa)}</div><p class="suave">${ult}</p>`;
+  return `<p class="suave">${acc.usuario ? (k === "SEROS" ? "Se actualiza sola todos los días con los pagos del mes." : "Se actualiza sola todos los días con las facturas emitidas en el mes.") : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>`;
 }
 
 function fpFormRelevar() {
-  const sec = FP.cfg.secciones[FP.sub], guardado = FP.cfg.evweb.usuario && !FP.cfg.evweb.pausa, hoy = new Date(), mesHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
+  const sec = FP.cfg.secciones[FP.sub], seros = FP.sub === "SEROS", acc = seros ? FP.cfg.seros : FP.cfg.evweb, guardado = acc.usuario && !acc.pausa, sis = seros ? "la extranet de SEROS" : "EVWEB", hoy = new Date(), mesHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
   modal(`<h3>Iniciar relevamiento · ${esc(sec.nombre)}</h3>
-    <p class="suave">El sistema entra a EVWEB con el usuario del referente, busca en «Seguimiento de Facturas» las de la obra social ${esc(sec.codigo)} y trae la composición por profesional de las que todavía no estén cargadas. El usuario y la contraseña no se guardan.</p>
-    <form id="fRel" novalidate><div class="rejilla"><label>Facturas emitidas en el mes<input type="month" name="mes" value="${mesHoy}" max="${mesHoy}" required></label>
-      ${guardado ? `<p class="suave ancha">Se usa el usuario de EVWEB guardado en Configuración (${esc(FP.cfg.evweb.usuario)}).</p>` : `<label>Usuario de EVWEB<input name="usuario" autocomplete="off" required></label>
-      <label>Contraseña de EVWEB<input type="password" name="clave" autocomplete="off" required></label>`}</div>${AS_PIE("Iniciar relevamiento")}</form>`);
+    <p class="suave">${seros ? "El sistema entra a la extranet del ISSyS, recorre uno por uno los prestadores de la asociación que no están de baja y toma los pagos que todavía no tienen el comprobante presentado por el total, con su importe Bruto. Puede tardar varios minutos."
+      : `El sistema entra a EVWEB, busca en «Seguimiento de Facturas» las de la obra social ${esc(sec.codigo)} y trae la composición por profesional de las que todavía no estén cargadas.`} ${guardado ? "" : "El usuario y la contraseña se usan solo para este relevamiento: no se guardan."}</p>
+    <form id="fRel" novalidate><div class="rejilla"><label>${seros ? "Pagos con orden de egreso desde el mes" : "Facturas emitidas en el mes"}<input type="month" name="mes" value="${mesHoy}" max="${mesHoy}" required></label>
+      ${guardado ? `<p class="suave ancha">Se usa el usuario de ${sis} guardado en Configuración (${esc(acc.usuario)}).</p>` : `<label>Usuario de ${sis}<input name="usuario" autocomplete="off" required></label>
+      <label>Contraseña de ${sis}<input type="password" name="clave" autocomplete="off" required></label>`}</div>${AS_PIE("Iniciar relevamiento")}</form>`);
   asEnvio($("#fRel"), async d => {
-    if (!guardado && (!d.usuario.trim() || !d.clave)) throw new Error("Ingresá usuario y contraseña de EVWEB.");
+    if (!guardado && (!d.usuario.trim() || !d.clave)) throw new Error("Ingresá usuario y contraseña de " + sis + ".");
     const r = await api("/api/factprof/relevar", { json: { seccion: FP.sub, mes: d.mes, usuario: (d.usuario || "").trim(), clave: d.clave || "" } });
     cerrarModal(); fpSeguir(r.job);
   });
@@ -64,7 +73,7 @@ function fpSeguir(jid) {
     const fin = job.estado !== "corriendo", res = job.resultado || {};
     caja.innerHTML = `<div class="aviso ${job.estado === "error" ? "" : fin ? "ok" : "info"}" role="status">
       ${fin ? "" : `<progress max="1" value="${job.progreso[1]}"></progress> `}<b>${esc(job.estado === "error" ? "El relevamiento no terminó: " + job.error : job.progreso[0])}</b>
-      ${fin && res.nuevas ? `<br>Facturas nuevas: ${res.nuevas.length ? esc(res.nuevas.join(", ")) : "ninguna"}.` : ""}
+      ${fin && res.nuevas ? `<br>${FP.sub === "SEROS" ? "Relevamientos actualizados" : "Facturas nuevas"}: ${res.nuevas.length ? esc(res.nuevas.join(", ")) : "ninguna"}.` : ""}
       ${job.avisos.map(a => `<br>${esc(a)}`).join("")}
       ${fin && res.diagnostico ? `<br>Se guardó lo que mostró EVWEB para poder ajustar el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(res.diagnostico)}">descargar diagnóstico</a>` : " (lo descarga el administrador)"}. Mientras tanto podés cargar la factura a mano.` : ""}</div>`;
     if (fin) { clearInterval(S.pollBot); if (res.nuevas && res.nuevas.length) { const h = caja.innerHTML; await asRecargar(); if ($("#fpJob")) $("#fpJob").innerHTML = h; } }
@@ -97,7 +106,7 @@ async function fpComposicion() {
   FP.sel = new Set([...FP.sel].filter(id => its.some(i => i.id === id)));
   const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
   $("#vista").innerHTML = `<div class="barra"><button class="btn" id="fpVolver">← Volver a ${esc(sec.nombre)}</button>
-      ${its.every(i => i.estado === "Pendiente") ? `<button class="btn peligro" id="fpBorrar">Eliminar esta carga</button>` : ""}</div>
+      ${its.every(i => i.estado === "Pendiente") ? `<button class="btn peligro" id="fpBorrar">Eliminar esta factura</button>` : ""}</div>
     <div class="tarjeta"><div class="asCab"><h3>${f.seccion === "SEROS" ? esc(f.numero) : "Factura " + esc(f.numero)}</h3>${f.cuadra ? `<span class="et ok">La composición cuadra</span>` : `<span class="et mal">No cuadra</span>`}</div>
       <dl class="detalleFila">${dato("Obra social", f.os_nombre)}${dato("Presentación", asFecha(f.presentacion))}${dato("Emisión", asFecha(f.emision))}${dato("Vencimiento", asFecha(f.vencimiento))}
         ${dato("Período a facturar", asFecha(f.periodo_desde) + " al " + asFecha(f.periodo_hasta))}${dato("Total a cobrar", pesos(f.total_cobrar))}${dato("Suma de la composición", pesos(f.suma))}${dato("Origen", f.origen === "bot" ? "Relevamiento automático" : "Carga manual · " + (f.creado_por || ""))}</dl>
@@ -116,7 +125,7 @@ async function fpComposicion() {
     its, { vacio: "Sin filas.", acciones: i => `${i.estado !== "Completada" ? `<button class="btn mini" data-adj="${i.id}">${i.archivos.length ? "Otro archivo" : "Adjuntar factura"}</button> ` : ""}<button class="btn mini" data-traza="${i.id}">Ver</button>` })}`;
   $("#fpVolver").onclick = () => { FP.factura = null; asRecargar(); };
   if ($("#fpBorrar")) $("#fpBorrar").onclick = async () => {
-    if (!await confirmar(`¿Eliminar la carga de ${f.numero}? Solo se puede mientras ninguna fila tenga solicitudes ni comprobantes.`, "Eliminar", "peligro")) return;
+    if (!await confirmar(`¿Eliminar la factura ${f.numero}? El relevamiento no la va a volver a traer. Solo se puede mientras ninguna fila tenga solicitudes ni comprobantes.`, "Eliminar", "peligro")) return;
     try { await api("/api/factprof/facturas/" + f.id, { method: "DELETE" }); toast("Carga eliminada"); FP.factura = null; asRecargar(); } catch (e) { fallo(e); }
   };
   const sel = () => its.filter(i => FP.sel.has(i.id)), tildables = its.filter(i => i.estado !== "Completada" && i.total > 0);
@@ -225,14 +234,15 @@ VISTAS.fp_config = async () => {
   $("#subtitulo").textContent = "Datos que van en el mail de solicitud y destinos de las presentaciones.";
   const c = await fpCfg();
   const adm = S.me.rol === "admin";
-  $("#vista").innerHTML = `<div class="tarjeta"><h3>Actualización diaria desde EVWEB</h3>
-      <p class="suave">Con un usuario de EVWEB guardado, todos los días el sistema busca las facturas emitidas en el mes de MEDIFE, SWISS MEDICAL y OSDE y agrega las nuevas con su composición. La contraseña se guarda cifrada y no se muestra a nadie.</p>
-      ${c.evweb.pausa ? `<div class="aviso">En pausa: ${esc(c.evweb.pausa)}</div>` : ""}
-      <p>${c.evweb.usuario ? `<span class="et ok">Activa</span> Usuario guardado: <b>${esc(c.evweb.usuario)}</b>` : `<span class="et avi">No activa</span> No hay usuario guardado.`}</p>
-      ${Object.entries(c.auto).map(([k, a]) => `<p class="suave"><b>${esc(c.secciones[k].nombre)}:</b> ${a.fecha ? `${asFecha(a.fecha.slice(0, 10))} ${esc(a.fecha.slice(11, 16))} (${esc(a.modo)}) · ${esc(a.texto)}` : "todavía no se actualizó"}</p>`).join("")}
-      ${adm ? `<form id="fEv" class="asEnLinea" novalidate><label>Usuario de EVWEB<input name="usuario" autocomplete="off" maxlength="80" value="${esc(c.evweb.usuario)}" required></label>
-        <label>Contraseña de EVWEB<input type="password" name="clave" autocomplete="new-password" maxlength="200" required></label><button class="btn primario">Guardar y activar</button>
-        ${c.evweb.usuario ? `<button type="button" class="btn peligro" id="fEvB">Desactivar y borrar</button>` : ""}<p class="error" role="alert"></p></form>` : `<p class="suave">La activa o desactiva el administrador.</p>`}</div>
+  const acceso = (k, titulo, texto, nombre, secs) => { const x = c[k]; return `<div class="tarjeta"><h3>${titulo}</h3><p class="suave">${texto} La contraseña se guarda cifrada y no se muestra a nadie.</p>
+      ${x.pausa ? `<div class="aviso">En pausa: ${esc(x.pausa)}</div>` : ""}
+      <p>${x.usuario ? `<span class="et ok">Activa</span> Usuario guardado: <b>${esc(x.usuario)}</b>` : `<span class="et avi">No activa</span> No hay usuario guardado.`}</p>
+      ${secs.map(s_ => { const a = c.auto[s_] || {}; return `<p class="suave"><b>${esc(c.secciones[s_].nombre)}:</b> ${a.fecha ? `${asFecha(a.fecha.slice(0, 10))} ${esc(a.fecha.slice(11, 16))} (${esc(a.modo)}) · ${esc(a.texto)}` : "todavía no se actualizó"}</p>`; }).join("")}
+      ${adm ? `<form class="asEnLinea fAcc" data-sis="${k}" novalidate><label>Usuario de ${nombre}<input name="usuario" autocomplete="off" maxlength="80" value="${esc(x.usuario)}" required></label>
+        <label>Contraseña de ${nombre}<input type="password" name="clave" autocomplete="new-password" maxlength="200" required></label><button class="btn primario">Guardar y activar</button>
+        ${x.usuario ? `<button type="button" class="btn peligro" data-accb="${k}">Desactivar y borrar</button>` : ""}<p class="error" role="alert"></p></form>` : `<p class="suave">La activa o desactiva el administrador.</p>`}</div>`; };
+  $("#vista").innerHTML = acceso("evweb", "Actualización diaria desde EVWEB", "Con un usuario de EVWEB guardado, todos los días el sistema busca las facturas emitidas en el mes de MEDIFE, SWISS MEDICAL y OSDE y agrega las nuevas con su composición.", "EVWEB", ["MEDIFE", "SWISS", "OSDE"])
+    + acceso("seros", "Actualización diaria desde la extranet de SEROS", "Con un usuario de la extranet del ISSyS guardado, todos los días el sistema recorre los prestadores que no están de baja y agrega los pagos del mes que todavía no tienen comprobante presentado.", "la extranet", ["SEROS"]) + `
     <div class="tarjeta"><h3>Factura de crédito electrónica (FCE)</h3>
       <p class="suave">Para MEDIFE, SWISS MEDICAL y OSDE se pide FCE cuando el total a emitir llega a este monto; por debajo, factura electrónica. SEROS siempre pide factura electrónica. El monto se actualiza en abril de cada año.</p>
       <form id="fTope" class="asEnLinea"><label>Monto a partir del cual corresponde FCE<input name="tope_fce" inputmode="decimal" value="${esc(Number(c.tope_fce).toLocaleString("es-AR", { minimumFractionDigits: 2 }))}" required></label><button class="btn primario">Guardar</button></form></div>
@@ -243,11 +253,11 @@ VISTAS.fp_config = async () => {
         <label class="ancha">Razón social<input name="razon_social" maxlength="160" value="${esc(s.razon_social)}"></label>
         ${s.presentacion === "mail" ? `<label class="ancha">Mails de destino de las presentaciones (separados por coma)<input name="mails" maxlength="600" value="${esc(s.mails)}"></label>` : ""}
       </div><p class="error" role="alert"></p><button class="btn primario">Guardar ${esc(s.nombre)}</button></form></div>`).join("")}`;
-  if ($("#fEv")) $("#fEv").onsubmit = async e => {
-    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
-    try { await api("/api/factprof/evweb", { method: "PUT", json: d }); toast("Actualización diaria activada"); asRecargar(); } catch (err) { e.target.querySelector(".error").textContent = err.message; }
-  };
-  if ($("#fEvB")) $("#fEvB").onclick = async () => { await api("/api/factprof/evweb", { method: "DELETE" }); toast("Usuario de EVWEB borrado"); asRecargar(); };
+  $$("form.fAcc").forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f));
+    try { await api("/api/factprof/evweb", { method: "PUT", json: { ...d, sistema: f.dataset.sis } }); toast("Actualización diaria activada"); asRecargar(); } catch (err) { f.querySelector(".error").textContent = err.message; }
+  });
+  $$("[data-accb]").forEach(b => b.onclick = async () => { await api("/api/factprof/evweb?sistema=" + b.dataset.accb, { method: "DELETE" }); toast("Usuario borrado"); asRecargar(); });
   asEnvio($("#fTope"), async d => { await api("/api/factprof/config", { method: "PUT", json: { tope_fce: d.tope_fce } }); toast("Monto de FCE guardado"); asRecargar(); });
   $$("form.fpSec").forEach(f => f.onsubmit = async e => {
     e.preventDefault(); const d = Object.fromEntries(new FormData(f));

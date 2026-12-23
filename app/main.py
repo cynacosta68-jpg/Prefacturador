@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, smg
+from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -160,7 +160,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 24"
+VERSION = "23/12/2026 · 26"
 
 
 @app.get("/api/health")
@@ -1935,14 +1935,19 @@ def _run_relevar(jid, seccion, usuario, clave, quien, mes="", automatica=False):
 
     try:
         with _bot_lock:   # una sola sesión de EVWEB a la vez
-            ya = {f["numero"] for f in factprof.listar_facturas(seccion)}
+            rehacer = factprof.para_rehacer(seccion)
+            ya = ({f["numero"] for f in factprof.listar_facturas(seccion)} - set(rehacer)) | factprof.descartadas(seccion)
             res = evweb_facturas.relevar(usuario, clave, factprof.SECCIONES[seccion]["claves"], ya, prog, factprof.DIR_DIAG, HEADLESS,
-                                         codigo=factprof.SECCIONES[seccion]["codigo"], mes=mes)
+                                         codigo=factprof.SECCIONES[seccion]["codigo"], mes=mes, exige=factprof.SECCIONES[seccion].get("exige", ()))
         nuevas, no_cuadran = [], []
         for f in res["facturas"]:
             filas = [{"profesional": x["profesional"][:160], "matricula": x["matricula"].upper()[:20], "resp_fiscal": x["resp_fiscal"][:80],
                       **{k: factprof.importe(x[k]) for k in ("exento", "gravado", "iva", "debitado", "total")}} for x in f["filas"]]
             try:
+                if f["numero"] in rehacer:      # estaba incompleta: se reemplaza por la lectura nueva
+                    if abs(sum(x["total"] for x in filas) - factprof.importe(f["total_cobrar"])) >= 0.05 and len(filas) <= 10:
+                        continue                # la lectura nueva tampoco está completa: se deja la que estaba
+                    factprof.eliminar_factura(rehacer[f["numero"]], quien["usuario"], descartar=False)
                 g = factprof.guardar_factura(seccion, f, filas, quien["usuario"], "bot")
             except ValueError as e:      # una factura que no se puede guardar no frena a las demás
                 res["avisos"].append(f"Factura {f.get('numero')}: {e}")
@@ -1972,43 +1977,96 @@ def _run_relevar(jid, seccion, usuario, clave, quien, mes="", automatica=False):
         job["estado"] = "error"
 
 
+def _run_seros(jid, usuario, clave, quien, desde="", automatica=False):
+    job = JOBS[jid]
+    desde = desde or f"{datetime.now():%Y-%m}"
+
+    def prog(texto, pct):
+        job["progreso"] = (texto, float(pct))
+        job["log"].append(f"{datetime.now():%H:%M:%S} {texto}")
+
+    try:
+        with _bot_lock:   # un solo navegador automático a la vez
+            res = seros_bot.relevar(usuario, clave, desde, prog, factprof.DIR_DIAG, HEADLESS)
+        g = factprof.agregar_seros(res["filas"], quien["usuario"])       # lo que llegó a leer se guarda aunque se haya cortado
+        job["avisos"] = res["avisos"] + [f"Pagos sin comprobante desde {desde[5:]}/{desde[:4]}: {len(res['filas'])} · agregados: {g['agregadas']}"] + \
+            ([f"{g['sin_padron']} profesional(es) no están en el Padrón por CUIT: no van a tener mail para la solicitud."] if g["sin_padron"] else [])
+        job["resultado"] = {"nuevas": g["nuevas"], "diagnostico": res["diagnostico"]}
+        auditar(quien["usuario"], quien["ip"], "factprof.relevar_fin", None, "seccion", "SEROS",
+                {"nuevas": g["nuevas"], "error": res["error"], "avisos": job["avisos"], "diagnostico": res["diagnostico"]})
+        factprof.registrar_auto("SEROS", ("No terminó: " + res["error"]) if res["error"] else
+                                (f"Agregados: {', '.join(g['nuevas'])}" if g["nuevas"] else "Sin pagos nuevos sin comprobante"), automatica)
+        if res["error"]:
+            job["error"], job["estado"] = res["error"], "error"
+            if automatica and "Login fallido" in res["error"]:
+                factprof.pausar_auto("La extranet de SEROS rechazó el usuario o la contraseña guardados. Volvé a cargarlos en Configuración.", "seros")
+        else:
+            job["estado"] = "listo"
+            prog("Relevamiento finalizado", 1.0)
+    except Exception as e:
+        factprof.registrar_auto("SEROS", f"No terminó: {e}", automatica)
+        job["error"] = f"{e}"
+        job["log"].append(traceback.format_exc())
+        auditar(quien["usuario"], quien["ip"], "factprof.relevar_error", None, "seccion", "SEROS", {"error": str(e)})
+        job["estado"] = "error"
+
+
 @app.post("/api/factprof/relevar")
 async def fp_relevar(request: Request, u=Auth):
     d = await request.json()
     seccion = factprof._sec(d.get("seccion"))
-    if seccion == "SEROS":
-        raise ValueError("SEROS no se releva desde EVWEB: cargá la composición a mano.")
+    sistema = "seros" if seccion == "SEROS" else "evweb"
     mes = str(d.get("mes") or "")
     if mes and not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", mes):
         raise ValueError("El mes no es válido.")
     if not d.get("usuario") and not d.get("clave"):
-        guardadas = factprof.credenciales_evweb()
+        guardadas = factprof.credenciales_evweb(sistema)
         if guardadas:
             d["usuario"], d["clave"] = guardadas
     if not d.get("usuario") or not d.get("clave"):
-        raise ValueError("Ingresá usuario y contraseña de EVWEB.")
+        raise ValueError(f"Ingresá usuario y contraseña de {factprof.SISTEMAS[sistema]}.")
     if any(j["estado"] == "corriendo" for j in JOBS.values()):
         raise ValueError("Ya hay una extracción o un relevamiento en curso. Esperá a que termine.")
     jid = uuid.uuid4().hex
     JOBS[jid] = {"id": jid, "os": "FP:" + seccion, "estado": "corriendo", "progreso": ("Iniciando…", 0.02), "log": [], "avisos": [], "error": None,
                  "resultado": None, "tramos": []}
     A(u, "factprof.relevar_inicio", None, "seccion", seccion, usuario_evweb=str(d["usuario"])[:60])
+    if seccion == "SEROS":
+        threading.Thread(target=_run_seros, args=(jid, str(d["usuario"]), str(d["clave"]), u, mes), daemon=True).start()
+        return {"job": jid}
     threading.Thread(target=_run_relevar, args=(jid, seccion, str(d["usuario"]), str(d["clave"]), u, mes), daemon=True).start()
     return {"job": jid}
+
+
+@app.post("/api/factprof/descartadas/restaurar")
+async def fp_descartadas_restaurar(request: Request, u=Auth):
+    seccion = factprof._sec((await request.json()).get("seccion"))
+    r = factprof.restaurar_descartadas(seccion)
+    A(u, "factprof.descartadas.restaurar", None, "seccion", seccion, **r)
+    return r
+
+
+def _fp_sistema(d):
+    s = str((d or {}).get("sistema") or "evweb")
+    if s not in factprof.SISTEMAS:
+        raise ValueError("Sistema inválido.")
+    return s
 
 
 @app.put("/api/factprof/evweb")
 async def fp_evweb_guardar(request: Request, u=Admin):
     d = await request.json()
-    r = factprof.guardar_evweb(d.get("usuario"), d.get("clave"))
-    A(u, "factprof.evweb.guardar", None, "config", None, usuario_evweb=r["usuario"])      # la contraseña no va a la auditoría
+    sistema = _fp_sistema(d)
+    r = factprof.guardar_evweb(d.get("usuario"), d.get("clave"), sistema)
+    A(u, "factprof.acceso.guardar", None, "config", sistema, usuario=r["usuario"])      # la contraseña no va a la auditoría
     return factprof.config()
 
 
 @app.delete("/api/factprof/evweb")
-def fp_evweb_borrar(u=Admin):
-    factprof.borrar_evweb()
-    A(u, "factprof.evweb.borrar", None, "config", None)
+def fp_evweb_borrar(sistema: str = "evweb", u=Admin):
+    sistema = _fp_sistema({"sistema": sistema})
+    factprof.borrar_evweb(sistema)
+    A(u, "factprof.acceso.borrar", None, "config", sistema)
     return factprof.config()
 
 
@@ -2036,12 +2094,28 @@ def _fp_auto_una_vez():
     return True
 
 
+def _fp_auto_seros():
+    cred = factprof.credenciales_evweb("seros")
+    if not cred or factprof.config()["seros"]["pausa"] or factprof.auto_hecha_hoy("seros"):
+        return False
+    if any(j["estado"] == "corriendo" for j in JOBS.values()):
+        return False
+    factprof.marcar_auto_hoy("seros")
+    jid = uuid.uuid4().hex
+    JOBS[jid] = {"id": jid, "os": "FP:SEROS", "estado": "corriendo", "progreso": ("Iniciando…", 0.02), "log": [], "avisos": [], "error": None,
+                 "resultado": None, "tramos": []}
+    auditar("automático", "", "factprof.relevar_inicio", None, "seccion", "SEROS", {"automatica": True})
+    _run_seros(jid, cred[0], cred[1], {"usuario": "automático", "ip": ""}, "", True)
+    return True
+
+
 def _fp_auto_bucle():
     while True:
         time.sleep(FP_AUTO_CADA)
         try:
             if datetime.now().hour >= FP_AUTO_HORA:
                 _fp_auto_una_vez()
+                _fp_auto_seros()
         except Exception:
             traceback.print_exc()
 

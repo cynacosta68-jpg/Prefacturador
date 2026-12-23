@@ -28,7 +28,7 @@ FIRMAS = {"pdf": (b"%PDF-",), "png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8
 
 # presentacion: "portal" = se sube al portal de la obra social y se completa con el número de lote; "mail" = se envía un ZIP por mail.
 SECCIONES = {
-    "MEDIFE": {"nombre": "MEDIFE", "codigo": "10077", "presentacion": "portal", "portal": "https://nexo10x.medife.com.ar/login", "fce": True, "claves": ("MEDIFE",)},
+    "MEDIFE": {"nombre": "MEDIFE", "codigo": "10077", "presentacion": "portal", "portal": "https://nexo10x.medife.com.ar/login", "fce": True, "claves": ("MEDIFE",), "exige": ("I.V.A",)},
     "SWISS": {"nombre": "SWISS MEDICAL", "codigo": "11062", "presentacion": "mail", "portal": "", "fce": True, "claves": ("SWISS",)},
     "OSDE": {"nombre": "OSDE", "codigo": "23032", "presentacion": "mail", "portal": "", "fce": True, "claves": ("OSDE", "O.S.D.E")},
     "SEROS": {"nombre": "SEROS", "codigo": "", "presentacion": "mail", "portal": "https://extranet.issys.gov.ar/ingreso/#/", "fce": False, "claves": ("SEROS", "S.E.R.O.S")},
@@ -152,51 +152,56 @@ def _poner(**pares):
             c.execute("INSERT INTO fp_config(clave, valor) VALUES (?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", (k.replace("__", "."), val))
 
 
-def guardar_evweb(usuario, clave):
-    """Usuario de EVWEB para la actualización diaria. La contraseña se guarda cifrada y no se devuelve nunca."""
+SISTEMAS = {"evweb": "EVWEB", "seros": "la extranet de SEROS"}
+
+
+def guardar_evweb(usuario, clave, sistema="evweb"):
+    """Usuario para la actualización diaria (EVWEB o extranet de SEROS). La contraseña se guarda cifrada y no se devuelve nunca."""
     from . import financiadores
     usuario = _txt(usuario, 80)
     if not usuario or not clave:
-        raise ValueError("Ingresá usuario y contraseña de EVWEB.")
+        raise ValueError(f"Ingresá usuario y contraseña de {SISTEMAS[sistema]}.")
     if len(str(clave)) > 200:
         raise ValueError("La contraseña es demasiado larga.")
-    _poner(evweb__usuario=usuario, evweb__clave=financiadores.cifrar(str(clave)), evweb__pausa="")
+    _poner(**{f"{sistema}__usuario": usuario, f"{sistema}__clave": financiadores.cifrar(str(clave)), f"{sistema}__pausa": ""})
     return {"usuario": usuario}
 
 
-def borrar_evweb():
-    _poner(evweb__usuario="", evweb__clave="", evweb__pausa="")
+def borrar_evweb(sistema="evweb"):
+    _poner(**{f"{sistema}__usuario": "", f"{sistema}__clave": "", f"{sistema}__pausa": ""})
     return {"ok": True}
 
 
-def credenciales_evweb():
+def credenciales_evweb(sistema="evweb"):
     """(usuario, contraseña) guardados, o None. Solo para uso interno del relevamiento."""
     from . import financiadores
     v = _valores()
-    clave = financiadores.descifrar(v.get("evweb.clave", ""))
-    return (v["evweb.usuario"], clave) if v.get("evweb.usuario") and clave else None
+    clave = financiadores.descifrar(v.get(f"{sistema}.clave", ""))
+    return (v[f"{sistema}.usuario"], clave) if v.get(f"{sistema}.usuario") and clave else None
 
 
-def pausar_auto(motivo):
-    _poner(evweb__pausa=_txt(motivo, 200))
+def pausar_auto(motivo, sistema="evweb"):
+    _poner(**{f"{sistema}__pausa": _txt(motivo, 200)})
 
 
 def registrar_auto(seccion, texto, automatica):
     _poner(**{f"auto__{seccion}__fecha": ahora_txt(), f"auto__{seccion}__texto": _txt(texto, 300), f"auto__{seccion}__modo": "automática" if automatica else "manual"})
 
 
-def auto_hecha_hoy():
-    return _valores().get("auto.dia") == ahora_txt()[:10]
+def auto_hecha_hoy(sistema="evweb"):
+    return _valores().get("auto.dia" if sistema == "evweb" else f"auto.dia.{sistema}") == ahora_txt()[:10]
 
 
-def marcar_auto_hoy():
-    _poner(auto__dia=ahora_txt()[:10])
+def marcar_auto_hoy(sistema="evweb"):
+    _poner(**{"auto__dia" if sistema == "evweb" else f"auto__dia__{sistema}": ahora_txt()[:10]})
 
 
 def config():
     v = _valores()
     return {"evweb": {"usuario": v.get("evweb.usuario", ""), "pausa": v.get("evweb.pausa", "")},
-            "auto": {k: {"fecha": v.get(f"auto.{k}.fecha", ""), "texto": v.get(f"auto.{k}.texto", ""), "modo": v.get(f"auto.{k}.modo", "")} for k in AUTOMATICAS},
+            "seros": {"usuario": v.get("seros.usuario", ""), "pausa": v.get("seros.pausa", "")},
+            "descartadas": {k: sorted(descartadas(k)) for k in SECCIONES},
+            "auto": {k: {"fecha": v.get(f"auto.{k}.fecha", ""), "texto": v.get(f"auto.{k}.texto", ""), "modo": v.get(f"auto.{k}.modo", "")} for k in AUTOMATICAS + ("SEROS",)},
             "tope_fce": float(v.get("tope_fce") or TOPE_FCE_INICIAL), "mail_configurado": atencion.mail_configurado(),
             "secciones": {k: {"nombre": s["nombre"], "codigo": s["codigo"], "presentacion": s["presentacion"], "portal": s["portal"], "fce": s["fce"],
                               **{campo: v.get(f"{k}.{campo}", "") for campo in CAMPOS_SEC}} for k, s in SECCIONES.items()}}
@@ -293,6 +298,55 @@ def guardar_factura(seccion, d, filas, usuario, origen="manual"):
             "cuadra": abs(suma - total_cobrar) < 0.05}
 
 
+def agregar_seros(filas, usuario):
+    """Suma al relevamiento de cada mes («SEROS mm/aaaa») los pagos sin comprobante que todavía no estén. Cada pago es una fila,
+    identificada por su pedido y el CUIT. Devuelve {"nuevas": ["SEROS 10/2026 (+3)", …], "agregadas": n, "sin_padron": n}."""
+    padron = {_re_d(p["cuit"]): p["cuenta"] for p in db.q("SELECT cuenta, cuit FROM as_profesionales") if _re_d(p["cuit"])}
+    fuera = descartadas("SEROS")
+    por_mes, sin_padron = {}, set()
+    for f in filas:
+        total = importe(f.get("bruto"))
+        m = re.fullmatch(r"(\d{2})/(\d{4})", str(f.get("concepto") or ""))
+        if total <= 0 or not m:
+            continue
+        cuit = _re_d(f.get("cuit"))
+        if cuit not in padron:
+            sin_padron.add(cuit)
+        clave = _txt(f"Pedido {f.get('pedido') or f.get('orden') or 's/n'} · CUIT {cuit}", 80)
+        por_mes.setdefault((m.group(2), m.group(1)), {})[clave] = {
+            "profesional": _txt(f.get("nombre"), 160), "matricula": (padron.get(cuit) or _txt(f.get("codigo"), 20)).upper(), "resp_fiscal": clave,
+            "exento": total, "gravado": 0.0, "iva": 0.0, "debitado": 0.0, "total": total}
+    nuevas, agregadas = [], 0
+    for (anio, mes), items in sorted(por_mes.items()):
+        numero = f"SEROS {mes}/{anio}"
+        if numero in fuera:
+            continue
+        ya = db.q1("SELECT id FROM fp_facturas WHERE seccion='SEROS' AND numero=?", (numero,))
+        if not ya:
+            desde, hasta = _mes_de(f"{anio}-{mes}-01")
+            guardar_factura("SEROS", {"numero": numero, "periodo_desde": desde, "periodo_hasta": hasta}, list(items.values()), usuario, "bot")
+            nuevas.append(f"{numero} (+{len(items)})")
+            agregadas += len(items)
+            continue
+        with db.tx() as c:
+            tengo = {r["resp_fiscal"] for r in c.execute("SELECT resp_fiscal FROM fp_items WHERE factura_id=?", (ya["id"],)).fetchall()}
+            faltan = [i for k, i in items.items() if k not in tengo]
+            for f in faltan:
+                i = c.execute("INSERT INTO fp_items(factura_id, profesional, matricula, resp_fiscal, exento, gravado, iva, debitado, total) VALUES (?,?,?,?,?,?,?,?,?)",
+                              (ya["id"], f["profesional"], f["matricula"], f["resp_fiscal"], f["exento"], 0, 0, 0, f["total"])).lastrowid
+                _evento(c, i, usuario, "Relevada", f"{numero} · relevamiento automático")
+            if faltan:
+                suma = c.execute("SELECT ROUND(SUM(total), 2) s FROM fp_items WHERE factura_id=?", (ya["id"],)).fetchone()["s"]
+                c.execute("UPDATE fp_facturas SET total_cobrar=?, total_facturado=? WHERE id=?", (suma, suma, ya["id"]))
+                nuevas.append(f"{numero} (+{len(faltan)})")
+                agregadas += len(faltan)
+    return {"nuevas": nuevas, "agregadas": agregadas, "sin_padron": len(sin_padron)}
+
+
+def _re_d(t):
+    return re.sub(r"\D", "", str(t or ""))
+
+
 def _vencida(i, fer, ahora):
     """Solicitada hace más de 2 días hábiles sin comprobante."""
     return i["estado"] == "Solicitada" and bool(i["solicitada"]) and \
@@ -346,7 +400,27 @@ def detalle_factura(fid):
     return {"factura": f, "items": items, "seccion": config()["secciones"][f["seccion"]], "tope_fce": tope}
 
 
-def eliminar_factura(fid, usuario):
+def descartadas(seccion):
+    """Facturas que alguien eliminó: el relevamiento no las vuelve a traer."""
+    pre = f"descartada.{seccion}."
+    return {r["clave"][len(pre):] for r in db.q("SELECT clave FROM fp_config WHERE clave LIKE ?", (pre + "%",))}
+
+
+def restaurar_descartadas(seccion):
+    s = _sec(seccion)
+    n = len(descartadas(s))
+    with db.tx() as c:
+        c.execute("DELETE FROM fp_config WHERE clave LIKE ?", (f"descartada.{s}.%",))
+    return {"cantidad": n}
+
+
+def para_rehacer(seccion):
+    """Facturas del relevamiento que quedaron con la composición incompleta y sin movimientos: se vuelven a leer. {numero: id}"""
+    return {f["numero"]: f["id"] for f in listar_facturas(seccion)
+            if f["origen"] == "bot" and not f["cuadra"] and f["estados"]["Pendiente"] == f["filas"]}
+
+
+def eliminar_factura(fid, usuario, descartar=True):
     """Solo si ninguna fila avanzó: sirve para corregir una carga equivocada."""
     with db.tx() as c:
         f = c.execute("SELECT * FROM fp_facturas WHERE id=?", (fid,)).fetchone()
@@ -357,6 +431,9 @@ def eliminar_factura(fid, usuario):
         c.execute("DELETE FROM fp_eventos WHERE item_id IN (SELECT id FROM fp_items WHERE factura_id=?)", (fid,))
         c.execute("DELETE FROM fp_items WHERE factura_id=?", (fid,))
         c.execute("DELETE FROM fp_facturas WHERE id=?", (fid,))
+        if descartar:
+            c.execute("INSERT INTO fp_config(clave, valor) VALUES (?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor",
+                      (f"descartada.{f['seccion']}.{f['numero']}", f"{ahora_txt()} · {usuario}"))
     return {"numero": f["numero"], "seccion": f["seccion"]}
 
 
@@ -374,19 +451,23 @@ def trazabilidad(item_id):
 
 def _texto_solicitud(f, i, sec, tipo):
     os_n = sec["razon_social"] or f["os_nombre"]
-    concepto = (f"Honorarios Profesionales_{sec['nombre']}_Factura CMSC {f['numero']} "
-                f"Período desde {_dma(f['periodo_desde'])} hasta {_dma(f['periodo_hasta'])}")
+    seros = f["seccion"] == "SEROS"
+    pedido = (re.match(r"Pedido ([^·]+)", i["resp_fiscal"] or "") or [None, ""])[1].strip() if seros else ""
+    concepto = (f"Honorarios Profesionales_{sec['nombre']}_" + ((f"Pedido {pedido} " if pedido and pedido != "s/n" else "") if seros else f"Factura CMSC {f['numero']} ")
+                + f"Período desde {_dma(f['periodo_desde'])} hasta {_dma(f['periodo_hasta'])}")
     p = [f"Estimado/a Dr./Dra. {i['profesional']}:",
          "Solicitamos tenga a bien emitir el siguiente comprobante electrónico desde ARCA:",
          f"Tipo de comprobante: {tipo}",
          f"Datos del destinatario\nCUIT: {sec['cuit']}\nCondición fiscal: {sec['cond_fiscal']}\nRazón social: {os_n}",
-         f"Datos del importe por facturar\nNeto gravado: {_pesos(i['gravado'])}\nIVA (10,5%): {_pesos(i['iva'])}\nExento: {_pesos(i['exento'])}\nTotal factura: {_pesos(i['total'])}",
+         (f"Datos del importe por facturar\nTotal factura: {_pesos(i['total'])}" if seros else
+          f"Datos del importe por facturar\nNeto gravado: {_pesos(i['gravado'])}\nIVA (10,5%): {_pesos(i['iva'])}\nExento: {_pesos(i['exento'])}\nTotal factura: {_pesos(i['total'])}"),
          f"Concepto a facturar: {concepto}"]
     if tipo == FCE:
         p.append("Al ser una factura de crédito electrónica, debe colocar el CBU del emisor y elegir la opción de circulación abierta.")
     p.append(f"A partir de esta solicitud cuenta con {PLAZO_HABILES} (dos) días hábiles como máximo para el envío. "
              "Con el botón «Responder y adjuntar factura» nos la hace llegar sin necesidad de responder este mail.")
-    return f"Solicitud de factura · {sec['nombre']} · Factura CMSC {f['numero']}", p
+    return (f"Solicitud de factura · {f['numero']}" + (f" · Pedido {pedido}" if pedido and pedido != "s/n" else "")) if seros else \
+        f"Solicitud de factura · {sec['nombre']} · Factura CMSC {f['numero']}", p
 
 
 def _mail_estado(item_id, estado):

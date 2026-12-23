@@ -86,6 +86,73 @@ def _filtrar(page, codigo):
     return ""
 
 
+# La tabla de composición muestra de a pocas filas: se le pide que muestre todas (si es una DataTable o tiene selector de cantidad).
+JS_VER_TODO = """() => { const h = [];
+  try { if (window.jQuery && jQuery.fn.dataTable) { jQuery.fn.dataTable.tables().forEach(t => jQuery(t).DataTable().page.len(-1).draw()); h.push('dt'); } } catch (e) {}
+  document.querySelectorAll('select').forEach(s => { if (!/length|pagesize|page_size|registros|mostrar|cantidad/i.test(s.name + ' ' + s.id + ' ' + s.className)) return;
+    const o = [...s.options]; const m = o.find(x => /todos|all|^-1$/i.test(x.value + ' ' + x.text)) || o.slice().sort((a, b) => (+b.value || 0) - (+a.value || 0))[0];
+    if (m && s.value !== m.value) { s.value = m.value; s.dispatchEvent(new Event('change', { bubbles: true })); h.push('sel'); } });
+  return h.join(','); }"""
+JS_BAJAR = """() => { window.scrollTo(0, document.body.scrollHeight);
+  document.querySelectorAll('div, section, main, tbody, table').forEach(e => { if (e.scrollHeight > e.clientHeight + 20) e.scrollTop = e.scrollHeight; }); }"""
+JS_SIGUIENTE = """() => { const vis = e => !!(e.offsetWidth || e.offsetHeight);
+  const off = e => e.disabled || /disabled|inactiv/i.test(e.className + ' ' + (e.parentElement ? e.parentElement.className : '')) || e.getAttribute('aria-disabled') === 'true';
+  const c = [...document.querySelectorAll('a, button, li, span')].filter(vis);
+  const b = c.find(e => /^(siguiente|next|sig\\.?|›|»|>|>>)$/i.test((e.innerText || '').trim()) || /(^|[_\\s-])next($|[_\\s-])/i.test(e.id + ' ' + e.className)
+                        || /siguiente|next/i.test(e.title || e.getAttribute('aria-label') || ''));
+  if (!b || off(b)) return false; b.click(); return true; }"""
+
+
+def _composicion(page, necesarias):
+    """Lee la tabla de composición completa: pide ver todo y, si igual viene por tandas, baja y pasa de página juntando las filas."""
+    idx, cab, filas = _tabla(page.frames, necesarias)
+    if not idx:
+        return None, None, []
+    junta = {}
+
+    def sumar():
+        _i, _c, fs = _tabla(page.frames, necesarias)
+        antes = len(junta)
+        for r in fs:
+            junta.setdefault(tuple(r["c"]), r)
+        return len(junta) > antes
+
+    sumar()
+    for fr in page.frames:
+        try:
+            if fr.evaluate(JS_VER_TODO):
+                time.sleep(2.5)
+        except Exception:
+            pass
+    sumar()
+    quietas = 0
+    for _ in range(80):
+        for fr in page.frames:
+            try:
+                fr.evaluate(JS_BAJAR)
+            except Exception:
+                pass
+        time.sleep(0.8)
+        if sumar():
+            quietas = 0
+            continue
+        paso = False
+        for fr in page.frames:
+            try:
+                paso = fr.evaluate(JS_SIGUIENTE) or paso
+            except Exception:
+                pass
+        if paso:
+            time.sleep(1.8)
+        if sumar():
+            quietas = 0
+            continue
+        quietas += 1
+        if quietas >= 2:
+            break
+    return idx, cab, list(junta.values())
+
+
 def _abrir_detalle(page, numero):
     """Abre la composición desde la lista: engranaje de la fila → «Ver detalles». Devuelve True si pudo hacer los clics."""
     for fr in page.frames:
@@ -177,7 +244,7 @@ def _col(cab, *nombres):
     return None
 
 
-def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, headless=True, maximo=12, codigo="", mes=""):
+def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, headless=True, maximo=12, codigo="", mes="", exige=()):
     """claves_os: textos que identifican a la obra social en la columna «Obra Social» (p. ej. ("MEDIFE",)).
     ya_cargadas: números de factura que ya están en la app (no se vuelven a abrir).
     Devuelve {"facturas": [{numero, os_nombre, ..., filas: [...]}], "avisos": [...], "error": str|None, "diagnostico": archivo|""}."""
@@ -225,6 +292,8 @@ def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, head
                 m = re.search(r"\d{4,5}-\d{8}", c[c_fac])
                 if not m or not any(k.upper() in c[c_os].upper() for k in claves_os):
                     continue
+                if exige and not any(k.upper() in c[c_os].upper() for k in exige):       # p. ej. solo la obra social «(I.V.A.)»
+                    continue
                 ident = re.search(r"IdFacturacion=(\d+)", f["h"]) or re.search(r"(?:Detalle|Ver|Consultar)\w*\(\s*'?(\d+)", f["h"])
                 candidatas.append({"numero": m.group(0), "os_nombre": c[c_os], "total_cobrar": c[c_tot], "id_evweb": ident.group(1) if ident else "",
                                    **{k: (c[i] if i is not None and i < len(c) else "") for k, i in otras.items()}})
@@ -255,7 +324,7 @@ def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, head
                 idx, cab, filas_d = None, None, []
                 for _ in range(15):
                     time.sleep(2)
-                    idx, cab, filas_d = _tabla(page.frames, ("profesional", "matricula", "totalacobrar"))
+                    idx, cab, filas_d = _composicion(page, ("profesional", "matricula", "totalacobrar"))
                     if idx:
                         break
                 if not idx:
@@ -266,6 +335,9 @@ def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, head
                 f["filas"] = [{k: (r["c"][i] if i is not None and i < len(r["c"]) else "") for k, i in cols.items()}
                               for r in filas_d if cols["profesional"] < len(r["c"]) and r["c"][cols["profesional"]].strip()
                               and not r["c"][cols["profesional"]].strip().lower().startswith("total")]
+                from .factprof import importe
+                if abs(sum(importe(x["total"]) for x in f["filas"]) - importe(f["total_cobrar"])) >= 0.05 and not res["diagnostico"]:
+                    res["diagnostico"] = _diagnostico(page, carpeta_diag, f"detalle-{sello}.html")      # para ver por qué no cuadra
                 res["facturas"].append(f)
             return res
         except Exception as e:

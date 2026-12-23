@@ -1,0 +1,311 @@
+"""Relevamiento de SEROS en la extranet del ISSyS (Autogestión de Prestadores → Pagos realizados).
+
+Recorre los prestadores de la asociación que no estén de baja y, de cada uno, toma los pagos que todavía no tienen comprobante
+presentado por el total (la cruz roja de la última columna). De cada fila guarda el Bruto, el concepto (mes) y el pedido.
+
+La página se dibuja en el navegador, así que todo se busca por los textos que ve la persona. Si algo no aparece como se espera,
+se guarda lo que había en pantalla en la carpeta de diagnóstico."""
+import os
+import re
+import time
+
+from .evweb_facturas import JS_BAJAR, JS_SIGUIENTE, _diagnostico
+
+SEROS_URL = os.environ.get("SEROS_URL", "https://extranet.issys.gov.ar/ingreso/#/")
+SEROS_APP = os.environ.get("SEROS_APP", "https://extranet.issys.gov.ar/AutogestionPrestadores/#/pagos-realizados")
+
+RE_MIEMBRO = r"^(.+?)\s*\((\d+\s*-\s*\d+)\)\s*-\s*CUIT\s*(\d{11})\b"
+
+# Prestadores en pantalla: [descripción, de baja]. Se lee el texto visible renglón por renglón (las celdas de una fila van en el mismo renglón).
+JS_MIEMBROS = r"""() => { const re = /^(.+?)\s*\((\d+\s*-\s*\d+)\)\s*-\s*CUIT\s*(\d{11})\b.*$/i, out = [];
+  const ls = (document.body.innerText || '').split('\n').map(l => l.trim());
+  ls.forEach((l, i) => { const celdas = l.split('\t').map(x => x.trim()); const d = celdas.find(x => re.test(x)); if (!d) return;
+    let sig = ''; for (let j = i + 1; j < ls.length && j < i + 3; j++) if (ls[j]) { sig = ls[j]; break; }
+    out.push([d, /de\s+baja/i.test(l) || /^\(?\s*de\s+baja\s*\)?$/i.test(sig)]); });
+  return out; }"""
+
+# Tabla «Resumen de Pagos Realizados»: resuelve los encabezados de varios pisos y, por fila, el texto de cada celda y la marca de la última
+# columna («no» = cruz roja, «si» = tilde verde, «?» = no se pudo distinguir), mirando el color con que se dibuja el ícono.
+JS_PAGOS = r"""() => {
+  const marca = td => { if (!td) return '?'; const h = td.innerHTML.toLowerCase(); let rojo = false, verde = false;
+    [td, ...td.querySelectorAll('*')].forEach(e => { const s = getComputedStyle(e);
+      [s.color, s.fill, s.stroke, s.backgroundColor, s.borderTopColor].forEach(v => { const m = /rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/.exec(v || '');
+        if (!m || m[4] === '0') return; const r = +m[1], g = +m[2], b = +m[3];
+        if (r > g + 50 && r > b + 50) rojo = true; if (g > r + 25 && g > b + 15) verde = true; }); });
+    const x = /times|xmark|x-circle|cancel|close|clear|danger|highlight_off|block/.test(h), ok = /check|done|success|tick/.test(h);
+    if ((rojo && !verde) || (x && !ok && !verde)) return 'no';
+    if ((verde && !rojo) || (ok && !x && !rojo)) return 'si';
+    return '?'; };
+  for (const t of document.querySelectorAll('table')) {
+    let cab = [...t.querySelectorAll('thead tr')]; if (!cab.length) cab = [...t.querySelectorAll('tr')].filter(r => r.querySelector('th'));
+    if (!cab.length) continue;
+    const g = [];
+    cab.forEach((r, y) => { g[y] = g[y] || []; let x = 0;
+      [...r.children].forEach(c => { while (g[y][x] !== undefined) x++;
+        const cs = +c.getAttribute('colspan') || 1, rs = +c.getAttribute('rowspan') || 1, tx = (c.innerText || '').replace(/\s+/g, ' ').trim();
+        for (let dy = 0; dy < rs; dy++) { g[y + dy] = g[y + dy] || []; for (let dx = 0; dx < cs; dx++) g[y + dy][x + dx] = tx; }
+        x += cs; }); });
+    const n = Math.max(...g.map(f => f.length)), cols = [];
+    for (let x = 0; x < n; x++) { const p = []; g.forEach(f => { if (f[x] && p[p.length - 1] !== f[x]) p.push(f[x]); }); cols.push(p.join(' | ')); }
+    if (!cols.some(c => /bruto/i.test(c)) || !cols.some(c => /concepto/i.test(c))) continue;
+    const filas = [...t.querySelectorAll('tbody tr')].filter(r => r.querySelectorAll('td').length >= Math.max(5, n - 3));
+    return { cols, filas: filas.map(r => { const c = [...r.children]; return { c: c.map(td => (td.innerText || '').replace(/\s+/g, ' ').trim()), m: marca(c[c.length - 1]) }; }) };
+  }
+  return null; }"""
+
+
+def _sin_acentos(t):
+    return str(t or "").lower().translate(str.maketrans("áéíóúü", "aeiouu"))
+
+
+def _col(cols, si, no=()):
+    for i, c in enumerate(cols):
+        c = _sin_acentos(c)
+        if all(re.search(p, c) for p in si) and not any(re.search(p, c) for p in no):
+            return i
+    return None
+
+
+def _ver(page, patron, espera=0):
+    """¿Hay en pantalla un texto visible que cumple el patrón?"""
+    fin = time.time() + espera
+    while True:
+        try:
+            if page.get_by_text(re.compile(patron, re.I)).locator("visible=true").count():
+                return True
+        except Exception:
+            pass
+        if time.time() >= fin:
+            return False
+        time.sleep(0.5)
+
+
+def _clic(page, patron, exacto=True):
+    try:
+        loc = page.get_by_text(re.compile((r"^\s*" + patron + r"\s*$") if exacto else patron, re.I)).locator("visible=true")
+        if loc.count():
+            loc.first.click(timeout=5000)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _entrar(page, usuario, clave):
+    page.goto(SEROS_URL, timeout=60000)
+    try:
+        page.wait_for_selector("input[type=password]", timeout=40000, state="visible")
+    except Exception:
+        raise RuntimeError("No apareció la pantalla de ingreso de la extranet del ISSyS.")
+    campos = page.locator("input:not([type=password]):not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=submit]):not([type=button])").locator("visible=true")
+    if not campos.count():
+        raise RuntimeError("No encontré el campo de usuario en la extranet del ISSyS.")
+    campos.first.fill(usuario)
+    page.locator("input[type=password]").locator("visible=true").first.fill(clave)
+    page.locator("input[type=password]").locator("visible=true").first.press("Enter")
+    for _ in range(20):
+        time.sleep(1)
+        try:
+            if not page.locator("input[type=password]").locator("visible=true").count():
+                return
+        except Exception:
+            pass
+    if not _clic(page, r"(ingresar|iniciar sesi[oó]n|entrar|acceder)"):
+        raise RuntimeError("Login fallido: verificá usuario y contraseña de la extranet de SEROS.")
+    time.sleep(6)
+    if page.locator("input[type=password]").locator("visible=true").count():
+        raise RuntimeError("Login fallido: verificá usuario y contraseña de la extranet de SEROS.")
+
+
+def _abrir_miembros(page):
+    """Deja a la vista la lista «Miembros Asociación»."""
+    if _ver(page, r"quitar"):
+        _clic(page, r"(x\s*)?quitar", exacto=False)
+        time.sleep(0.6)
+    _clic(page, r"miembros\s+asociaci[oó]n")
+    for _ in range(30):
+        try:
+            if page.evaluate(JS_MIEMBROS):
+                return True
+        except Exception:
+            pass
+        time.sleep(1)
+    return False
+
+
+def _miembros(page):
+    """Todos los prestadores de la lista, aunque venga por tandas o páginas."""
+    junta, quietas = {}, 0
+    for _ in range(200):
+        antes = len(junta)
+        try:
+            for d, baja in page.evaluate(JS_MIEMBROS):
+                junta.setdefault(d, baja)
+        except Exception:
+            pass
+        if len(junta) > antes:
+            quietas = 0
+        else:
+            quietas += 1
+            try:
+                if page.evaluate(JS_SIGUIENTE):
+                    time.sleep(1.5)
+                    continue
+            except Exception:
+                pass
+            if quietas >= 3:
+                break
+        try:
+            page.evaluate(JS_BAJAR)
+        except Exception:
+            pass
+        time.sleep(0.6)
+    try:
+        page.evaluate("() => { window.scrollTo(0, 0); document.querySelectorAll('div, section, main, tbody').forEach(e => { if (e.scrollTop) e.scrollTop = 0; }); }")
+    except Exception:
+        pass
+    return junta
+
+
+def _elegir(page, desc, nombre, cuit):
+    """Clic en el prestador. Si hay un campo «Filtrar por…», lo usa para que la fila quede a la vista."""
+    try:
+        filtro = page.locator("input[placeholder*='iltrar' i]").locator("visible=true")
+        if filtro.count():
+            filtro.first.fill(nombre)
+            time.sleep(0.9)
+    except Exception:
+        pass
+    for loc in (page.get_by_text(desc, exact=True), page.get_by_text(re.compile(r"CUIT\s*" + cuit))):
+        try:
+            v = loc.locator("visible=true")
+            if v.count():
+                v.first.scroll_into_view_if_needed(timeout=3000)
+                v.first.click(timeout=5000)
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _pagos(page):
+    """Tabla de pagos del prestador elegido, completa. Devuelve (columnas, filas) o (None, [])."""
+    datos = None
+    for intento in range(24):
+        try:
+            datos = page.evaluate(JS_PAGOS)
+        except Exception:
+            datos = None
+        if datos:
+            break
+        if intento == 4:
+            _clic(page, r"buscar\s+pagos")
+        if intento == 9:
+            _clic(page, r"buscar")
+        time.sleep(0.7)
+    if not datos:
+        return None, []
+    junta, quietas = {}, 0
+    for _ in range(30):          # por si la tabla también viene por tandas
+        antes = len(junta)
+        for r in (datos or {}).get("filas", []):
+            junta.setdefault(tuple(r["c"]), r)
+        if len(junta) == antes:
+            quietas += 1
+            if quietas >= 2:
+                break
+        else:
+            quietas = 0
+        try:
+            page.evaluate(JS_BAJAR)
+            time.sleep(0.5)
+            datos = page.evaluate(JS_PAGOS)
+        except Exception:
+            break
+    return datos["cols"] if datos else None, list(junta.values())
+
+
+def relevar(usuario, clave, desde, progreso, carpeta_diag, headless=True):
+    """desde: «AAAA-MM»; se toman los pagos cuya orden de egreso es de ese mes en adelante.
+    Devuelve {"filas": [{nombre, codigo, cuit, pedido, orden, fecha, concepto, bruto}], "avisos": [...], "error": str|None, "diagnostico": archivo|""}.
+    Si se corta a mitad de camino, devuelve igual lo que llegó a leer."""
+    from playwright.sync_api import sync_playwright
+
+    res = {"filas": [], "avisos": [], "error": None, "diagnostico": ""}
+    sello = time.strftime("%Y%m%d-%H%M%S")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless, args=["--no-sandbox"])
+        page = browser.new_context(viewport={"width": 1920, "height": 1080}).new_page()
+        try:
+            progreso("Iniciando sesión en la extranet de SEROS…", 0.03)
+            _entrar(page, usuario, clave)
+            progreso("Abriendo Autogestión de Prestadores…", 0.07)
+            page.goto(SEROS_APP, timeout=60000)
+            if not _ver(page, r"miembros\s+asociaci[oó]n", 30):
+                _clic(page, r"autogesti[oó]n\s+(de\s+)?prestadores", exacto=False)
+                if not _ver(page, r"miembros\s+asociaci[oó]n", 20):
+                    raise RuntimeError("Entré a la extranet pero no encontré «Miembros Asociación» en Autogestión de Prestadores.")
+            if not _abrir_miembros(page):
+                raise RuntimeError("No encontré la lista de prestadores de la asociación.")
+            todos = _miembros(page)
+            activos = [d for d, baja in todos.items() if not baja]
+            res["avisos"].append(f"Prestadores en la lista: {len(todos)} · de baja: {len(todos) - len(activos)} · recorridos: {len(activos)}")
+            if not activos:
+                raise RuntimeError("La lista de prestadores no tiene ninguno activo.")
+            dudosas, sin_tabla = 0, []
+            for n, desc in enumerate(activos):
+                m = re.match(RE_MIEMBRO, desc, re.I)
+                nombre, codigo, cuit = m.group(1).strip(), re.sub(r"\s", "", m.group(2)), m.group(3)
+                progreso(f"{nombre} ({n + 1}/{len(activos)})…", 0.1 + 0.88 * n / len(activos))
+                if n and not _abrir_miembros(page):
+                    raise RuntimeError("Se perdió la lista de prestadores a mitad del recorrido.")
+                if not _elegir(page, desc, nombre, cuit):
+                    sin_tabla.append(nombre)
+                    continue
+                cols, filas = _pagos(page)
+                if cols is None:
+                    if _ver(page, r"(sin|no (se encontraron|hay|posee)).{0,40}(pagos|resultados|registros|datos)"):
+                        continue             # el prestador no tiene pagos
+                    sin_tabla.append(nombre)
+                    if not res["diagnostico"]:
+                        res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
+                    continue
+                c_bruto = _col(cols, (r"bruto",), (r"i\. ?bruto", r"brutos", r"retenc"))
+                c_conc, c_ped = _col(cols, (r"concepto",)), _col(cols, (r"pedido",))
+                c_onro, c_ofec = _col(cols, (r"orden egreso", r"\bnro$")), _col(cols, (r"orden egreso", r"\bfecha$"))
+                if c_bruto is None or c_conc is None:
+                    res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
+                    raise RuntimeError("La tabla de pagos no trae las columnas «Bruto» y «Concepto» como se esperaba.")
+                for f in filas:
+                    c = f["c"]
+                    if f["m"] == "?":
+                        dudosas += 1
+                        if not res["diagnostico"]:
+                            res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-{sello}.html")
+                        continue
+                    if f["m"] != "no" or max(c_bruto, c_conc) >= len(c):
+                        continue
+                    per = re.search(r"(\d{1,2})/(\d{4})", c[c_conc])
+                    if not per:
+                        continue
+                    fecha = c[c_ofec] if c_ofec is not None and c_ofec < len(c) else ""
+                    fm = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", fecha)
+                    mes_orden = f"{fm.group(3)}-{int(fm.group(2)):02d}" if fm else f"{per.group(2)}-{int(per.group(1)):02d}"
+                    if desde and mes_orden < desde:
+                        continue
+                    res["filas"].append({"nombre": nombre, "codigo": codigo, "cuit": cuit, "bruto": c[c_bruto],
+                                         "concepto": f"{int(per.group(1)):02d}/{per.group(2)}", "fecha": fecha,
+                                         "pedido": c[c_ped] if c_ped is not None and c_ped < len(c) else "",
+                                         "orden": c[c_onro] if c_onro is not None and c_onro < len(c) else ""})
+            if dudosas:
+                res["avisos"].append(f"En {dudosas} fila(s) no pude distinguir si el comprobante está presentado: no las tomé.")
+            if sin_tabla:
+                res["avisos"].append(f"No pude ver los pagos de {len(sin_tabla)} prestador(es): {', '.join(sin_tabla[:8])}{'…' if len(sin_tabla) > 8 else ''}")
+            return res
+        except Exception as e:
+            if not res["diagnostico"]:
+                res["diagnostico"] = _diagnostico(page, carpeta_diag, f"seros-error-{sello}.html")
+            res["error"] = str(e)
+            return res
+        finally:
+            browser.close()
