@@ -1648,3 +1648,45 @@ function verVersion() {
 }
 setInterval(verVersion, 120000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) verVersion(); });
+
+
+/* ───────────── capturas: pegar (Ctrl+V) o arrastrar un archivo a cualquier campo de adjuntos ───────────── */
+(() => {
+  const acepta = (inp, archivo) => { const ext = "." + archivo.name.split(".").pop().toLowerCase(), lista = (inp.accept || "").toLowerCase().split(",").map(x => x.trim()).filter(Boolean); return !lista.length || lista.includes(ext); };
+  const visibles = () => $$("input[type=file]").filter(i => !i.disabled && i.closest("label, form, div") && i.getClientRects().length + (i.closest("label") ? i.closest("label").getClientRects().length : 0) > 0);
+  const destino = (archivo, cerca) => {
+    const cand = visibles().filter(i => acepta(i, archivo));
+    const enModal = cand.filter(i => i.closest("#modal, .modal, dialog"));
+    const lista = enModal.length ? enModal : cand;
+    return (cerca && lista.find(i => i === cerca || (i.closest("label") && i.closest("label").contains(cerca)))) || lista.find(i => document.activeElement && i.form && i.form.contains(document.activeElement)) || lista[0];
+  };
+  const poner = (inp, archivos) => {
+    const dt = new DataTransfer();
+    if (inp.multiple) [...inp.files].forEach(f => dt.items.add(f));
+    archivos.slice(0, inp.multiple ? 10 : 1).forEach(f => dt.items.add(f));
+    inp.files = dt.files; inp.dispatchEvent(new Event("change", { bubbles: true })); inp.dispatchEvent(new Event("input", { bubbles: true }));
+    toast(archivos.length === 1 ? `Se adjuntó «${archivos[0].name}»` : `Se adjuntaron ${archivos.length} archivos`);
+  };
+  document.addEventListener("paste", e => {
+    const items = [...((e.clipboardData && e.clipboardData.items) || [])].filter(i => i.kind === "file");
+    if (!items.length) return;
+    const hora = new Date().toTimeString().slice(0, 8).replace(/:/g, "");
+    const archivos = items.map(i => i.getAsFile()).filter(Boolean).map(f => /^image\.(png|jpe?g)$/i.test(f.name) || !f.name ? new File([f], `captura-${hora}.${f.type === "image/jpeg" ? "jpg" : "png"}`, { type: f.type }) : f);
+    const inp = archivos.length && destino(archivos[0]);
+    if (!inp) return;
+    e.preventDefault(); poner(inp, archivos.filter(f => acepta(inp, f)));
+  });
+  document.addEventListener("dragover", e => { if (e.dataTransfer && [...e.dataTransfer.types].includes("Files") && visibles().length) e.preventDefault(); });
+  document.addEventListener("drop", e => {
+    const archivos = [...((e.dataTransfer && e.dataTransfer.files) || [])];
+    if (!archivos.length || e.target.matches("input[type=file]")) return;
+    const inp = destino(archivos[0], e.target);
+    if (!inp) return;
+    e.preventDefault(); const ok = archivos.filter(f => acepta(inp, f));
+    if (!ok.length) return toast("Ese tipo de archivo no se admite acá.", true);
+    poner(inp, ok);
+  });
+  // Ayuda visible al lado de cada campo de adjuntos que admite imágenes.
+  new MutationObserver(() => $$("input[type=file]").forEach(i => { if (i.dataset.pega || !/png|jpe?g/i.test(i.accept || "") || i.classList.contains("oculto")) return; i.dataset.pega = "1";
+    const s = document.createElement("small"); s.className = "suave pegaAyuda"; s.textContent = "También podés pegar una captura con Ctrl+V o arrastrar el archivo acá."; i.insertAdjacentElement("afterend", s); })).observe(document.body, { childList: true, subtree: true });
+})();

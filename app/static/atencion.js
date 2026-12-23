@@ -212,13 +212,17 @@ function asFormTicket(tipo, t) {
       <label>Área referente<input id="tArea" disabled value="${esc(t ? t.area : "")}"></label>
       <label class="ancha"><span id="tDescRot">Descripción</span><textarea name="descripcion" rows="3" maxlength="1000">${esc(t ? t.descripcion : "")}</textarea></label>
       ${t ? "" : `<label class="ancha">Archivos adjuntos (opcional · hasta 3 · PDF, PNG, JPG, Excel o Word · 5 MB cada uno)<input type="file" name="archivos" multiple accept=".pdf,.png,.jpg,.jpeg,.xlsx,.docx"></label>`}
-    </div>${t ? "" : `<p class="suave">Si después derivás el ticket a una persona, estos archivos le llegan adjuntos en el mail.</p>`}${AS_PIE(t ? "Guardar cambios" : "Cargar " + tipo.toLowerCase(), !!t)}</form>`);
+    </div>${t ? "" : `<p class="suave">Si después derivás el ticket a una persona, estos archivos le llegan adjuntos en el mail.</p>
+      <div id="tFin" class="oculto"><label class="enLinea sinMargen"><input type="checkbox" name="finalizar" value="si"> Finalizar ahora: se resolvió en el momento</label>
+        <label class="oculto" id="tResp">Respuesta dada al profesional<textarea name="respuesta" rows="3" maxlength="2000"></textarea>
+        <small class="suave">Queda cerrado sin pedir evidencia. Si el profesional tiene mail, recibe la respuesta y la encuesta.</small></label></div>`}${AS_PIE(t ? "Guardar cambios" : "Cargar " + tipo.toLowerCase(), !!t)}</form>`);
   const f = $("#fT");
   const auto = () => {
     const p = asProf(f.prof.value), o = B.obras.find(x => x.nombre === f.os.value), c = B.categorias.find(x => x.nombre === f.categoria.value);
     $("#tEsp").value = p ? p.especialidad : "";
     $("#tRef").value = f.os.value === B.sin_os ? "Atención al socio" : o ? o.referente : "";
     $("#tArea").value = c ? c.area : "";
+    if ($("#tFin")) { const rapido = ["Celular", "Presencial"].includes(f.origen.value); $("#tFin").classList.toggle("oculto", !rapido); if (!rapido) f.finalizar.checked = false; $("#tResp").classList.toggle("oculto", !f.finalizar.checked); }
     $("#tDescRot").textContent = f.origen.value === B.origenes[3] ? "Descripción (obligatoria en una derivación)" : "Descripción (opcional)";
   };
   f.oninput = f.onchange = auto; auto();
@@ -230,11 +234,18 @@ function asFormTicket(tipo, t) {
     if (d.origen === B.origenes[3] && !d.descripcion.trim()) throw new Error("La descripción es obligatoria cuando el origen es una derivación.");
     const cuerpo = { tipo, cuenta: p.cuenta, os: d.os, origen: d.origen, categoria: d.categoria, descripcion: d.descripcion };
     if (t) { await api("/api/atencion/tickets/" + t.id, { method: "PUT", json: cuerpo }); toast("Datos modificados"); asRecargar(); return asDetalle(t.id); }
-    const arch = [...f.archivos.files];
+    const arch = [...f.archivos.files], cerrar = f.finalizar.checked;
     asRevisarAdjuntos(arch);
+    if (cerrar && d.respuesta.trim().length < 10) throw new Error("Detallá la respuesta dada al profesional (al menos 10 caracteres).");
     const fd = new FormData();
     Object.entries(cuerpo).forEach(([k, v]) => fd.append(k, v)); arch.forEach(x => fd.append("archivos", x));
     const r = await api("/api/atencion/tickets", { method: "POST", body: fd });
+    if (cerrar && !r.reiteracion) {
+      const fc = new FormData(); fc.append("respuesta", d.respuesta); fc.append("confirmado", "si");
+      try { const x = await api(`/api/atencion/tickets/${r.id}/cerrar`, { method: "POST", body: fc }); toast(`Se cargó y se finalizó el ticket ${x.numero}` + (x.mail ? "" : " · sin mail al profesional")); }
+      catch (e) { toast(`Se cargó el ticket ${r.numero}, pero no se pudo finalizar: ${e.message}`, true); }
+      asRecargar(); return asDetalle(r.id);
+    }
     toast(r.reiteracion ? `Ese profesional ya tenía abierto el ticket ${r.numero} por el mismo tema: se sumó como contacto n.º ${r.veces}, sin crear otro.` : `Se cargó el ticket ${r.numero}`);
     asRecargar();
     asDetalle(r.id);
@@ -346,7 +357,7 @@ function asFormCerrar(t) {
   modal(`<h3>Finalizar ${esc(t.numero)}</h3>${mail}
     <form id="fC"><div class="rejilla">
       <label class="ancha">Respuesta dada al profesional<textarea name="respuesta" rows="4" maxlength="2000" required></textarea></label>
-      <label class="ancha">Evidencia (PDF, PNG o JPG, hasta 5 MB)<input type="file" name="evidencia" accept=".pdf,.png,.jpg,.jpeg" required></label>
+      <label class="ancha">Evidencia (${["Celular", "Presencial"].includes(t.origen) ? "opcional por ser " + (t.origen === "Celular" ? "por celular" : "presencial") + " · " : ""}PDF, PNG o JPG, hasta 5 MB)<input type="file" name="evidencia" accept=".pdf,.png,.jpg,.jpeg"></label>
     </div>
     ${t.mail_ok ? `<fieldset class="asEnv"><legend>Archivos para enviar al profesional junto con la respuesta (opcional)</legend>
       ${todos.map(x => `<label class="enLinea sinMargen"><input type="checkbox" name="enviar" value="${x.id}"> ${esc(x.nombre)} · ${asTam(x.bytes)} <span class="suave">· ${esc(x.de)}</span></label>`).join("")}
@@ -359,12 +370,12 @@ function asFormCerrar(t) {
   asEnvio(f, async () => {
     const arch = f.evidencia.files[0];
     if (f.respuesta.value.trim().length < 10) throw new Error("Detallá la respuesta dada al profesional (al menos 10 caracteres).");
-    if (!arch) throw new Error("Adjuntá la evidencia.");
-    if (!/\.(pdf|png|jpe?g)$/i.test(arch.name)) throw new Error("La evidencia debe ser un archivo PDF, PNG o JPG.");
-    if (arch.size > AS_MAX) throw new Error("La evidencia supera los 5 MB.");
+    if (!arch && !["Celular", "Presencial"].includes(t.origen)) throw new Error("Adjuntá la evidencia.");
+    if (arch && !/\.(pdf|png|jpe?g)$/i.test(arch.name)) throw new Error("La evidencia debe ser un archivo PDF, PNG o JPG.");
+    if (arch && arch.size > AS_MAX) throw new Error("La evidencia supera los 5 MB.");
     if (!f.confirmado.checked) throw new Error("Marcá que el interesado confirmó la recepción.");
     const fd = new FormData();
-    fd.append("respuesta", f.respuesta.value); fd.append("confirmado", "si"); fd.append("evidencia", arch);
+    fd.append("respuesta", f.respuesta.value); fd.append("confirmado", "si"); if (arch) fd.append("evidencia", arch);
     const env = $$("[name=enviar]:checked", f).map(x => x.value), conEvi = !!(f.enviar_evidencia && f.enviar_evidencia.checked);
     if (env.length + conEvi > 5) throw new Error("Se pueden enviar al profesional hasta 5 archivos.");
     fd.append("enviar", env.join(",")); if (conEvi) fd.append("enviar_evidencia", "si");
@@ -407,8 +418,8 @@ VISTAS.as_otras = async () => {
   let cuerpo;
   if (AS.sub === "avisos") {
     cuerpo = `<div class="barra">${asPuede() ? `<button class="btn primario" id="asNA">+ Nuevo aviso</button>` : ""}</div>` + tabla([{ k: "numero", t: "N.º" }, { k: "tipo", t: "Aviso" },
-      { k: "profesional", t: "Profesional", f: a => a.cuenta ? `${esc(a.cuenta)} · ${esc(a.profesional)}` : "—" }, { k: "os", t: "Obra social" },
-      { k: "dato", t: "Dato", f: a => esc(a.periodo ? "Período " + a.periodo : a.vence ? "Vence el " + asFecha(a.vence) : `${a.ref_fin} informa pago el ${asFecha(a.fecha_pago)}`) },
+      { k: "profesional", t: "Profesional", f: a => a.cuenta ? `${esc(a.cuenta)} · ${esc(a.profesional)}` : "—" }, { k: "os", t: "Obra social", f: a => esc(a.os || "—") },
+      { k: "dato", t: "Dato", f: a => a.detalle ? `${a.asunto ? `<b>${esc(a.asunto)}</b> · ` : ""}<span title="${esc(a.detalle)}">${esc(a.detalle.length > 90 ? a.detalle.slice(0, 90) + "…" : a.detalle)}</span>` : esc(a.periodo ? "Período " + a.periodo : a.vence ? "Vence el " + asFecha(a.vence) : `${a.ref_fin} informa pago el ${asFecha(a.fecha_pago)}`) },
       { k: "inicio", t: "Inicio", f: a => asFecha(a.inicio) }, { k: "notif", t: "Notificado", f: x => asNotif(x) }, { k: "fin", t: "Fin", f: a => a.fin ? asFecha(a.fin) : `<span class="et info">En curso</span>` }], av.filas,
     { vacio: "Todavía no hay avisos.", acciones: a => !a.fin && asPuede() ? `<button class="btn mini" data-notav="${a.id}">${a.notif_fecha ? "Reenviar" : "Notificar"}</button> <button class="btn mini" data-finav="${a.id}" ${asNotifOk(a) ? "" : `disabled title="Primero hay que notificar por mail"`}>Finalizar</button>` : "" });
   } else if (AS.sub === "dev") {
@@ -451,20 +462,29 @@ function asFormAviso() {
   modal(`<h3>Nuevo aviso</h3><p class="suave">La fecha de inicio la pone el sistema. Para finalizarlo, antes hay que notificarlo por mail.</p>
     <form id="fAv" novalidate><div class="rejilla">
       <label class="ancha">Tipo de aviso<select name="tipo">${asOpc(T)}</select></label>
-      <label class="ancha" data-para="0 1">Profesional<input name="prof" list="asProfs" autocomplete="off" placeholder="Cuenta o apellido"></label>${asListaProf()}
-      <label data-para="0 2">Obra social<select name="os">${asOpc(B.obras.map(x => x.nombre), "", "Elegí…")}</select></label>
+      <label class="ancha" data-para="0 1 3 4"><span id="avProfRot">Profesional</span><input name="prof" list="asProfs" autocomplete="off" placeholder="Cuenta o apellido"></label>${asListaProf()}
+      <label data-para="0 2 3 4"><span id="avOsRot">Obra social</span><select name="os">${asOpc(B.obras.map(x => x.nombre), "", "Elegí…")}</select></label>
+      <label class="ancha" data-para="3 4"><span id="avAsuRot">Asunto</span><input name="asunto" maxlength="150"></label>
+      <label class="ancha" data-para="3 4">Qué hay que comunicar<textarea name="detalle" rows="4" maxlength="2000"></textarea></label>
       <label data-para="0">Período (MM/AAAA)<input name="periodo" placeholder="11/2026" maxlength="7" inputmode="numeric"></label>
       <label data-para="1">Fecha de vencimiento de la matrícula<input type="date" name="vence"></label>
       <label data-para="2">Referente del financiador que informa<input name="ref_fin" maxlength="120"></label>
       <label data-para="2">Fecha de pago informada<input type="date" name="fecha_pago"></label>
     </div>${AS_PIE("Cargar aviso")}</form>`);
   const f = $("#fAv");
-  const ver = () => { const i = String(T.indexOf(f.tipo.value)); $$("[data-para]", f).forEach(l => l.classList.toggle("oculto", !l.dataset.para.split(" ").includes(i))); };
+  const ver = () => { const i = String(T.indexOf(f.tipo.value)), libre = +i >= 3; $$("[data-para]", f).forEach(l => l.classList.toggle("oculto", !l.dataset.para.split(" ").includes(i)));
+    $("#avProfRot").textContent = libre ? "Profesional (opcional)" : "Profesional"; $("#avOsRot").textContent = libre ? "Obra social (opcional)" : "Obra social"; $("#avAsuRot").textContent = i === "3" ? "Asunto (opcional)" : "Asunto"; };
   f.tipo.onchange = ver; ver();
   asEnvio(f, async d => {
     const i = T.indexOf(d.tipo), p = asProf(d.prof);
-    if (i !== 2 && !p) throw new Error("Elegí un profesional de la lista.");
-    if (i !== 1 && !d.os) throw new Error("Elegí la obra social.");
+    if (i >= 3) {
+      if (d.prof.trim() && !p) throw new Error("Elegí el profesional de la lista o dejá el campo vacío.");
+      if (i === 4 && !d.asunto.trim()) throw new Error("Indicá el asunto del aviso.");
+      if (d.detalle.trim().length < 10) throw new Error("Escribí lo que hay que comunicar (al menos 10 caracteres).");
+    } else {
+      if (i !== 2 && !p) throw new Error("Elegí un profesional de la lista.");
+      if (i !== 1 && !d.os) throw new Error("Elegí la obra social.");
+    }
     if (i === 0 && !/^(0[1-9]|1[0-2])\/20\d{2}$/.test(d.periodo)) throw new Error("El período debe tener el formato MM/AAAA.");
     const r = await api("/api/atencion/avisos", { json: { ...d, cuenta: p ? p.cuenta : "" } });
     cerrarModal(); toast(`Se cargó el aviso ${r.numero}`); AS.sub = "avisos"; asRecargar();

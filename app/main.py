@@ -162,7 +162,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 52"
+VERSION = "23/12/2026 · 53"
 
 
 @app.get("/api/health")
@@ -1633,7 +1633,7 @@ async def as_ticket_cerrar(tid: int, request: Request, respuesta: str = Form("")
         contenido = await evidencia.read(atencion.MAX_EVIDENCIA + 1)
     r = atencion.cerrar_ticket(tid, respuesta, confirmado == "si", evidencia.filename if evidencia is not None else "", contenido,
                                u["usuario"], _base_url(request), [int(x) for x in enviar.split(",") if x], enviar_evidencia == "si")
-    A(u, "atencion.ticket.cerrar", None, "ticket", r["numero"], evidencia=evidencia.filename[:120], mail_al_profesional=r["mail"],
+    A(u, "atencion.ticket.cerrar", None, "ticket", r["numero"], evidencia=(evidencia.filename or "")[:120] if evidencia is not None else "", mail_al_profesional=r["mail"],
       archivos_al_profesional=r["enviados"])
     return r
 

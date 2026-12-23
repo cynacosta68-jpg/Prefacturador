@@ -36,7 +36,10 @@ ABIERTOS = ("Abierto", "Derivado", "En tratamiento")
 SIN_OS = "No aplica"
 REF_DEFECTO = "Atención al socio"
 AREA_OS = "Facturación"
-TIPOS_AVISO = ("Pedido de facturas de ARCA", "Vencimiento de matrícula provincial", "Fechas de pago informadas por obra social")
+TIPOS_AVISO = ("Pedido de facturas de ARCA", "Vencimiento de matrícula provincial", "Fechas de pago informadas por obra social",
+               "Novedades de obras sociales", "Otros")
+AVISOS_LIBRES = TIPOS_AVISO[3:]          # texto libre; la obra social y el profesional son opcionales
+ORIGENES_EN_EL_MOMENTO = ("Celular", "Presencial")      # se pueden finalizar sin adjuntar evidencia
 
 AREAS_INICIALES = ("Administración general", "Atención al socio", "Consultorios", "Convenios", "Cuentas a cobrar", "Facturación",
                    "Facturación a profesionales", "Maestranza", "Salones", "Secretaría", "Tesorería")
@@ -131,7 +134,7 @@ def preparar():
             if sentencia.strip():
                 c.execute(sentencia)
         nuevas = {"as_tickets": ("resp_hash", "resp_vence", "resp_persona", "evid_al_prof"), "as_acciones": ("origen",), "as_adjuntos": ("al_prof",), "as_devoluciones": ("retira_nombre", "retira_mail", "retiro_registrado", "notif_fecha", "notif_mail", "notif_por", "notif_estado"),
-                  "as_avisos": ("notif_fecha", "notif_mail", "notif_por", "notif_estado"),
+                  "as_avisos": ("notif_fecha", "notif_mail", "notif_por", "notif_estado", "asunto", "detalle"),
                   "as_profesionales": ("resp_fiscal", "arca_estado", "cat_monotributo", "arca_fecha")}
         for tabla, columnas in nuevas.items():
             hay = [r[1] for r in c.execute(f"PRAGMA table_info({tabla})").fetchall()]
@@ -634,25 +637,31 @@ def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario
         falta.append("detallá la respuesta dada al profesional (al menos 10 caracteres)")
     if not confirmado:
         falta.append("marcá que el interesado confirmó la recepción")
-    if not nombre_archivo:
+    en_el_momento = (db.q1("SELECT origen FROM as_tickets WHERE id=?", (tid,)) or {}).get("origen") in ORIGENES_EN_EL_MOMENTO
+    if not nombre_archivo and not en_el_momento:        # presencial o por celular: la evidencia es opcional
         falta.append("adjuntá la evidencia")
     if falta:
         raise ValueError("No se puede cerrar: " + "; ".join(falta) + ".")
-    ext = _validar_evidencia(nombre_archivo, contenido)
-    archivo = f"{uuid.uuid4().hex}.{ext}"      # nombre al azar: el nombre original solo se guarda como texto
-    ruta = os.path.join(DIR_EVIDENCIAS, archivo)
+    archivo = ruta = None
+    if nombre_archivo:
+        ext = _validar_evidencia(nombre_archivo, contenido)
+        archivo = f"{uuid.uuid4().hex}.{ext}"      # nombre al azar: el nombre original solo se guarda como texto
+        ruta = os.path.join(DIR_EVIDENCIAS, archivo)
+    else:
+        enviar_evidencia = False
     token = secrets.token_urlsafe(16)
     with db.tx() as c:
         t = _abierto(c, tid)
-        with open(ruta, "wb") as f:
-            f.write(contenido)
-        os.chmod(ruta, 0o600)
+        if ruta:
+            with open(ruta, "wb") as f:
+                f.write(contenido)
+            os.chmod(ruta, 0o600)
         ahora = ahora_txt()
         vence = (datetime.now() + timedelta(days=ENCUESTA_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
         p = c.execute("SELECT mail FROM as_profesionales WHERE cuenta=?", (t["cuenta"],)).fetchone()
         mail = (p["mail"] or "").strip() if p else ""
         con_mail = mail_valido(mail)
-        nombre_limpio = re.sub(r"[^\w .()-]", "_", os.path.basename(nombre_archivo))[:120]
+        nombre_limpio = re.sub(r"[^\w .()-]", "_", os.path.basename(nombre_archivo))[:120] if nombre_archivo else None
         elegidos = []
         for aid in dict.fromkeys(enviar or ()):
             a = c.execute("SELECT id, nombre, bytes FROM as_adjuntos WHERE id=? AND ticket_id=?", (aid, tid)).fetchone()
@@ -672,7 +681,7 @@ def cerrar_ticket(tid, respuesta, confirmado, nombre_archivo, contenido, usuario
                   "mail_cierre=? WHERE id=?",
                   (ahora, respuesta, archivo, nombre_limpio, usuario, hashlib.sha256(token.encode()).hexdigest() if con_mail else None, vence if con_mail else None,
                    "pendiente" if con_mail else "sin mail válido", tid))
-        _evento(c, tid, usuario, "Cerrado", f"{respuesta} · evidencia: {nombre_limpio}"
+        _evento(c, tid, usuario, "Cerrado", f"{respuesta} · " + (f"evidencia: {nombre_limpio}" if nombre_limpio else f"sin evidencia (origen {t['origen'].lower()})")
                 + (" · archivos para el profesional: " + ", ".join(nombres_env) if nombres_env else ""))
         if not con_mail:
             _evento(c, tid, "sistema", "Mail no enviado", "El profesional no tiene un mail válido en la base de profesionales")
@@ -1107,12 +1116,24 @@ def crear_aviso(d, usuario):
     tipo = d.get("tipo")
     if tipo not in TIPOS_AVISO:
         raise ValueError("Elegí el tipo de aviso.")
-    v = {"cuenta": None, "profesional": None, "os": None, "periodo": None, "vence": None, "ref_fin": None, "fecha_pago": None}
+    v = {"cuenta": None, "profesional": None, "os": None, "periodo": None, "vence": None, "ref_fin": None, "fecha_pago": None, "asunto": None, "detalle": None}
     with db.tx() as c:
-        if tipo != TIPOS_AVISO[2]:
+        if tipo in AVISOS_LIBRES:
+            v["asunto"], v["detalle"] = _txt(d.get("asunto"), 150), _txt(d.get("detalle"), 2000)
+            if tipo == TIPOS_AVISO[4] and not v["asunto"]:
+                raise ValueError("Indicá el asunto del aviso.")
+            if len(v["detalle"] or "") < 10:
+                raise ValueError("Escribí lo que hay que comunicar (al menos 10 caracteres).")
+            if d.get("cuenta"):
+                p = _prof(c, d.get("cuenta"))
+                v["cuenta"], v["profesional"] = p["cuenta"], p["nombre"]
+            if d.get("os"):
+                os_, _, _ = _obra(c, d.get("os"))
+                v["os"] = None if os_ == SIN_OS else os_
+        elif tipo != TIPOS_AVISO[2]:
             p = _prof(c, d.get("cuenta"))
             v["cuenta"], v["profesional"] = p["cuenta"], p["nombre"]
-        if tipo != TIPOS_AVISO[1]:
+        if tipo not in AVISOS_LIBRES and tipo != TIPOS_AVISO[1]:
             os_, _, _ = _obra(c, d.get("os"))
             if os_ == SIN_OS:
                 raise ValueError("Elegí la obra social.")
@@ -1129,8 +1150,8 @@ def crear_aviso(d, usuario):
                 raise ValueError("Indicá el referente del financiador que lo informa.")
             v["fecha_pago"] = _fecha_dia(d.get("fecha_pago"), "la fecha de pago informada")
         numero = _numero(c, "as_avisos", "N")
-        c.execute("INSERT INTO as_avisos(numero, tipo, cuenta, profesional, os, periodo, vence, ref_fin, fecha_pago, inicio, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-                  (numero, tipo, v["cuenta"], v["profesional"], v["os"], v["periodo"], v["vence"], v["ref_fin"], v["fecha_pago"], ahora_txt(), usuario))
+        c.execute("INSERT INTO as_avisos(numero, tipo, cuenta, profesional, os, periodo, vence, ref_fin, fecha_pago, asunto, detalle, inicio, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (numero, tipo, v["cuenta"], v["profesional"], v["os"], v["periodo"], v["vence"], v["ref_fin"], v["fecha_pago"], v["asunto"], v["detalle"], ahora_txt(), usuario))
     return {"numero": numero, **{k: x for k, x in v.items() if x}}
 
 
@@ -1177,6 +1198,11 @@ def _texto_notif(clase, x):
         return ("Vencimiento de su matrícula provincial",
                 [saludo, f"Le recordamos que su matrícula provincial vence el {_dma(x['vence'])}. Le pedimos que nos acerque la renovación para mantener sus datos al día.",
                  f"Referencia: {x['numero']}"])
+    if x["tipo"] in AVISOS_LIBRES:
+        nov = x["tipo"] == TIPOS_AVISO[3]
+        asunto = " · ".join(t for t in ("Novedad de obra social" if nov else "", x.get("os") or "", x.get("asunto") or "") if t) or "Aviso"
+        return (asunto, [saludo, (f"Le comunicamos una novedad informada por {x['os']}:" if x.get("os") else "Le comunicamos la siguiente novedad:") if nov else "Le comunicamos lo siguiente:",
+                         x.get("detalle") or "", f"Referencia: {x['numero']}"])
     return (f"Fecha de pago informada · {x['os']}",
             [saludo, f"{x['os']} informó, a través de {x['ref_fin']}, que la fecha de pago es el {_dma(x['fecha_pago'])}.", f"Referencia: {x['numero']}"])
 
