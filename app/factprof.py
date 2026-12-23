@@ -1,0 +1,671 @@
+"""Facturación a profesionales: seguimiento de los comprobantes individuales que algunas obras sociales exigen para pagar.
+
+De cada factura global del Colegio se guarda la composición por profesional. A cada profesional se le solicita su factura
+por mail; la responde con el comprobante adjunto (o lo sube el analista) y recién ahí se presenta a la obra social.
+Estados de cada fila: Pendiente → Solicitada → Confeccionada → Completada. Cada paso queda en la trazabilidad."""
+import hashlib
+import io
+import os
+import re
+import secrets
+import uuid
+import zipfile
+from datetime import datetime, timedelta
+
+from . import atencion, db
+from .seguridad import ahora_txt
+
+DIR = os.path.join(db.DATA_DIR, "factprof")
+DIR_DIAG = os.path.join(DIR, "diagnostico")
+ESTADOS = ("Pendiente", "Solicitada", "Confeccionada", "Completada")
+AVANCE = {"Pendiente": 0, "Solicitada": 33, "Confeccionada": 66, "Completada": 100}
+FCE, FVE = "Factura de crédito electrónica (FCE)", "Factura electrónica"
+TOPE_FCE_INICIAL = "5549862"
+ENLACE_DIAS, PLAZO_HABILES = 30, 2
+MAX_COMP = 5 * 1024 * 1024
+ZIP_MAX = 15 * 1024 * 1024
+FIRMAS = {"pdf": (b"%PDF-",), "png": (b"\x89PNG\r\n\x1a\n",), "jpg": (b"\xff\xd8\xff",), "jpeg": (b"\xff\xd8\xff",)}
+
+# presentacion: "portal" = se sube al portal de la obra social y se completa con el número de lote; "mail" = se envía un ZIP por mail.
+SECCIONES = {
+    "MEDIFE": {"nombre": "MEDIFE", "codigo": "10077", "presentacion": "portal", "portal": "https://nexo10x.medife.com.ar/login", "fce": True, "claves": ("MEDIFE",)},
+    "SWISS": {"nombre": "SWISS MEDICAL", "codigo": "11062", "presentacion": "mail", "portal": "", "fce": True, "claves": ("SWISS",)},
+    "OSDE": {"nombre": "OSDE", "codigo": "23032", "presentacion": "mail", "portal": "", "fce": True, "claves": ("OSDE", "O.S.D.E")},
+    "SEROS": {"nombre": "SEROS", "codigo": "", "presentacion": "mail", "portal": "https://extranet.issys.gov.ar/ingreso/#/", "fce": False, "claves": ("SEROS", "S.E.R.O.S")},
+}
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS fp_config (clave TEXT PRIMARY KEY, valor TEXT);
+CREATE TABLE IF NOT EXISTS fp_facturas (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, seccion TEXT NOT NULL, numero TEXT NOT NULL, os_nombre TEXT, resp_fiscal TEXT,
+    presentacion TEXT, emision TEXT, vencimiento TEXT, iva TEXT, total_facturado REAL, total_cobrar REAL NOT NULL,
+    periodo_desde TEXT NOT NULL, periodo_hasta TEXT NOT NULL, id_evweb TEXT, origen TEXT, creado TEXT NOT NULL, creado_por TEXT,
+    UNIQUE(seccion, numero)
+);
+CREATE TABLE IF NOT EXISTS fp_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, factura_id INTEGER NOT NULL, profesional TEXT NOT NULL, matricula TEXT, resp_fiscal TEXT,
+    exento REAL, gravado REAL, iva REAL, debitado REAL, total REAL NOT NULL, estado TEXT NOT NULL DEFAULT 'Pendiente',
+    tipo_comp TEXT, mail TEXT, token_hash TEXT, token_vence TEXT, solicitada TEXT, solicitudes INTEGER NOT NULL DEFAULT 0, mail_estado TEXT,
+    confeccionada TEXT, origen_comp TEXT, completada TEXT, presentacion_id INTEGER, lote TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fpit ON fp_items(factura_id);
+CREATE INDEX IF NOT EXISTS ix_fptk ON fp_items(token_hash);
+CREATE TABLE IF NOT EXISTS fp_archivos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, archivo TEXT NOT NULL, nombre TEXT, bytes INTEGER, fecha TEXT, origen TEXT
+);
+CREATE TABLE IF NOT EXISTS fp_presentaciones (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, codigo TEXT UNIQUE NOT NULL, seccion TEXT NOT NULL, fecha TEXT NOT NULL, usuario TEXT,
+    destino TEXT, cantidad INTEGER, total REAL, lote TEXT, mail_estado TEXT
+);
+CREATE TABLE IF NOT EXISTS fp_eventos (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER NOT NULL, fecha TEXT NOT NULL, usuario TEXT, tipo TEXT, detalle TEXT
+);
+CREATE INDEX IF NOT EXISTS ix_fpev ON fp_eventos(item_id)
+"""
+
+
+def preparar():
+    os.makedirs(DIR_DIAG, mode=0o700, exist_ok=True)
+    with db.tx() as c:
+        for s in SCHEMA.split(";"):
+            if s.strip():
+                c.execute(s)
+        c.execute("INSERT OR IGNORE INTO fp_config(clave, valor) VALUES ('tope_fce', ?)", (TOPE_FCE_INICIAL,))
+
+
+# ───────────────────────── utilidades ─────────────────────────
+
+def _sec(s):
+    s = str(s or "").upper()
+    if s not in SECCIONES:
+        raise ValueError("Sección inválida.")
+    return s
+
+
+def _txt(v, n=200):
+    return re.sub(r"\s+", " ", str(v or "")).strip()[:n]
+
+
+def importe(v):
+    """Acepta 1234567,89 · 1.234.567,89 · 1234567.89 · $ 1.234,5. Vacío = 0."""
+    if isinstance(v, (int, float)):
+        return round(float(v), 2)
+    t = re.sub(r"[^\d,.\-]", "", str(v or ""))
+    if not t or t in "-.,":
+        return 0.0
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    elif re.match(r"^-?\d{1,3}(\.\d{3})+$", t):      # 1.234.567 = miles
+        t = t.replace(".", "")
+    try:
+        return round(float(t), 2)
+    except ValueError:
+        raise ValueError(f"Importe inválido: «{v}».") from None
+
+
+def _fecha(v, rotulo, obligatoria=True):
+    """dd/mm/aaaa o aaaa-mm-dd → aaaa-mm-dd."""
+    t = str(v or "").strip()
+    if not t and not obligatoria:
+        return ""
+    for f in ("%Y-%m-%d", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(t, f).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    raise ValueError(f"Cargá {rotulo} (dd/mm/aaaa).")
+
+
+def _dma(f):
+    return f"{f[8:10]}/{f[5:7]}/{f[:4]}" if f else ""
+
+
+def _pesos(n):
+    return "$ " + f"{float(n or 0):,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+
+def _evento(c, item_id, usuario, tipo, detalle=""):
+    c.execute("INSERT INTO fp_eventos(item_id, fecha, usuario, tipo, detalle) VALUES (?,?,?,?,?)", (item_id, ahora_txt(), usuario, tipo, _txt(detalle, 500)))
+
+
+def _mes_de(fecha):
+    d = datetime.strptime(fecha, "%Y-%m-%d").date().replace(day=1)
+    fin = (d.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    return d.isoformat(), fin.isoformat()
+
+
+# ───────────────────────── configuración ─────────────────────────
+
+CAMPOS_SEC = ("cuit", "cond_fiscal", "razon_social", "mails")
+
+
+AUTOMATICAS = ("MEDIFE", "SWISS", "OSDE")
+
+
+def _valores():
+    return {r["clave"]: r["valor"] for r in db.q("SELECT clave, valor FROM fp_config")}
+
+
+def _poner(**pares):
+    with db.tx() as c:
+        for k, val in pares.items():
+            c.execute("INSERT INTO fp_config(clave, valor) VALUES (?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", (k.replace("__", "."), val))
+
+
+def guardar_evweb(usuario, clave):
+    """Usuario de EVWEB para la actualización diaria. La contraseña se guarda cifrada y no se devuelve nunca."""
+    from . import financiadores
+    usuario = _txt(usuario, 80)
+    if not usuario or not clave:
+        raise ValueError("Ingresá usuario y contraseña de EVWEB.")
+    if len(str(clave)) > 200:
+        raise ValueError("La contraseña es demasiado larga.")
+    _poner(evweb__usuario=usuario, evweb__clave=financiadores.cifrar(str(clave)), evweb__pausa="")
+    return {"usuario": usuario}
+
+
+def borrar_evweb():
+    _poner(evweb__usuario="", evweb__clave="", evweb__pausa="")
+    return {"ok": True}
+
+
+def credenciales_evweb():
+    """(usuario, contraseña) guardados, o None. Solo para uso interno del relevamiento."""
+    from . import financiadores
+    v = _valores()
+    clave = financiadores.descifrar(v.get("evweb.clave", ""))
+    return (v["evweb.usuario"], clave) if v.get("evweb.usuario") and clave else None
+
+
+def pausar_auto(motivo):
+    _poner(evweb__pausa=_txt(motivo, 200))
+
+
+def registrar_auto(seccion, texto, automatica):
+    _poner(**{f"auto__{seccion}__fecha": ahora_txt(), f"auto__{seccion}__texto": _txt(texto, 300), f"auto__{seccion}__modo": "automática" if automatica else "manual"})
+
+
+def auto_hecha_hoy():
+    return _valores().get("auto.dia") == ahora_txt()[:10]
+
+
+def marcar_auto_hoy():
+    _poner(auto__dia=ahora_txt()[:10])
+
+
+def config():
+    v = _valores()
+    return {"evweb": {"usuario": v.get("evweb.usuario", ""), "pausa": v.get("evweb.pausa", "")},
+            "auto": {k: {"fecha": v.get(f"auto.{k}.fecha", ""), "texto": v.get(f"auto.{k}.texto", ""), "modo": v.get(f"auto.{k}.modo", "")} for k in AUTOMATICAS},
+            "tope_fce": float(v.get("tope_fce") or TOPE_FCE_INICIAL), "mail_configurado": atencion.mail_configurado(),
+            "secciones": {k: {"nombre": s["nombre"], "codigo": s["codigo"], "presentacion": s["presentacion"], "portal": s["portal"], "fce": s["fce"],
+                              **{campo: v.get(f"{k}.{campo}", "") for campo in CAMPOS_SEC}} for k, s in SECCIONES.items()}}
+
+
+def guardar_config(d):
+    cambios = {}
+    if "tope_fce" in d:
+        t = importe(d["tope_fce"])
+        if t <= 0:
+            raise ValueError("El monto a partir del cual corresponde FCE debe ser mayor que cero.")
+        cambios["tope_fce"] = f"{t:.2f}"
+    if d.get("seccion"):
+        s = _sec(d["seccion"])
+        cuit = re.sub(r"\D", "", str(d.get("cuit") or ""))
+        if cuit and len(cuit) != 11:
+            raise ValueError("El CUIT debe tener 11 dígitos.")
+        mails = [m.strip() for m in re.split(r"[,;\s]+", str(d.get("mails") or "")) if m.strip()]
+        for m in mails:
+            if not atencion.mail_valido(m):
+                raise ValueError(f"«{m}» no es un mail válido.")
+        if len(mails) > 12:
+            raise ValueError("Se pueden cargar hasta 12 mails de destino.")
+        cambios.update({f"{s}.cuit": cuit, f"{s}.cond_fiscal": _txt(d.get("cond_fiscal"), 80), f"{s}.razon_social": _txt(d.get("razon_social"), 160),
+                        f"{s}.mails": ", ".join(mails)})
+    with db.tx() as c:
+        for k, val in cambios.items():
+            c.execute("INSERT INTO fp_config(clave, valor) VALUES (?,?) ON CONFLICT(clave) DO UPDATE SET valor=excluded.valor", (k, val))
+    return cambios
+
+
+# ───────────────────────── facturas y composición ─────────────────────────
+
+COLS_COMP = ("profesional", "matricula", "resp_fiscal", "exento", "gravado", "iva", "debitado", "total")
+
+
+def leer_composicion(texto):
+    """Texto copiado de la pantalla «Detalles de importes facturado por profesional» (columnas separadas por tabulador o por ;).
+    Devuelve [{profesional, matricula, resp_fiscal, exento, gravado, iva, debitado, total}]."""
+    filas = []
+    for n, linea in enumerate(str(texto or "").replace("\r", "").split("\n"), 1):
+        if not linea.strip():
+            continue
+        cel = [x.strip() for x in (linea.split("\t") if "\t" in linea else linea.split(";"))]
+        if cel[0].lower().startswith("profesional"):
+            continue
+        if len(cel) < 8:
+            raise ValueError(f"Fila {n}: se esperan 8 columnas (Profesional, Matrícula, Responsabilidad fiscal, Exento, Gravado, IVA, Debitado, Total a cobrar) y hay {len(cel)}.")
+        if not cel[0]:
+            raise ValueError(f"Fila {n}: falta el nombre del profesional.")
+        filas.append({"profesional": _txt(cel[0], 160), "matricula": _txt(cel[1], 20).upper(), "resp_fiscal": _txt(cel[2], 80),
+                      **{k: importe(cel[i]) for k, i in (("exento", 3), ("gravado", 4), ("iva", 5), ("debitado", 6), ("total", 7))}})
+    return filas
+
+
+def guardar_factura(seccion, d, filas, usuario, origen="manual"):
+    """Alta de una factura global con su composición. Si ya existe (misma sección y número) no se duplica: devuelve duplicada=True."""
+    s = _sec(seccion)
+    numero = _txt(d.get("numero"), 40)
+    if not numero:
+        raise ValueError("Cargá el número de la factura global.")
+    if s != "SEROS" and not re.match(r"^\d{4,5}-\d{8}$", numero):
+        raise ValueError("El número de factura debe tener el formato 0000-00000000.")
+    if not filas:
+        raise ValueError("La composición no tiene filas.")
+    if len(filas) > 3000:
+        raise ValueError("La composición tiene demasiadas filas.")
+    total_cobrar = importe(d.get("total_cobrar"))
+    suma = round(sum(f["total"] for f in filas), 2)
+    if not total_cobrar:
+        total_cobrar = suma
+    presentacion = _fecha(d.get("presentacion"), "la fecha de presentación", False)
+    emision = _fecha(d.get("emision"), "la fecha de emisión", False)
+    base = presentacion or emision or datetime.now().strftime("%Y-%m-%d")
+    desde, hasta = _fecha(d.get("periodo_desde"), "", False), _fecha(d.get("periodo_hasta"), "", False)
+    if not desde or not hasta:
+        desde, hasta = _mes_de(base)
+    if desde > hasta:
+        raise ValueError("El período de la factura está al revés.")
+    with db.tx() as c:
+        if c.execute("SELECT 1 FROM fp_facturas WHERE seccion=? AND numero=?", (s, numero)).fetchone():
+            return {"numero": numero, "duplicada": True}
+        cur = c.execute("INSERT INTO fp_facturas(seccion, numero, os_nombre, resp_fiscal, presentacion, emision, vencimiento, iva, total_facturado, total_cobrar,"
+                        " periodo_desde, periodo_hasta, id_evweb, origen, creado, creado_por) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (s, numero, _txt(d.get("os_nombre"), 160) or SECCIONES[s]["nombre"], _txt(d.get("resp_fiscal"), 80), presentacion, emision,
+                         _fecha(d.get("vencimiento"), "la fecha de vencimiento", False), _txt(d.get("iva"), 10), importe(d.get("total_facturado")) or total_cobrar,
+                         total_cobrar, desde, hasta, _txt(d.get("id_evweb"), 20), origen, ahora_txt(), usuario))
+        fid = cur.lastrowid
+        for f in filas:
+            i = c.execute("INSERT INTO fp_items(factura_id, profesional, matricula, resp_fiscal, exento, gravado, iva, debitado, total) VALUES (?,?,?,?,?,?,?,?,?)",
+                          (fid, f["profesional"], f["matricula"], f["resp_fiscal"], f["exento"], f["gravado"], f["iva"], f["debitado"], f["total"])).lastrowid
+            _evento(c, i, usuario, "Relevada", f"Factura {numero} · {'relevamiento automático' if origen == 'bot' else 'carga manual'}")
+    return {"id": fid, "numero": numero, "duplicada": False, "filas": len(filas), "suma": suma, "total_cobrar": total_cobrar,
+            "cuadra": abs(suma - total_cobrar) < 0.05}
+
+
+def _vencida(i, fer, ahora):
+    """Solicitada hace más de 2 días hábiles sin comprobante."""
+    return i["estado"] == "Solicitada" and bool(i["solicitada"]) and \
+        atencion.habiles(datetime.strptime(i["solicitada"], "%Y-%m-%d %H:%M:%S"), ahora, fer) > PLAZO_HABILES * 86400
+
+
+def listar_facturas(seccion):
+    s = _sec(seccion)
+    fer, ahora = atencion.feriados(), datetime.now()
+    filas = db.q("SELECT * FROM fp_facturas WHERE seccion=? ORDER BY COALESCE(NULLIF(emision,''), creado) DESC, id DESC", (s,))
+    items = {}
+    for i in db.q("SELECT i.id, i.factura_id, i.estado, i.total, i.solicitada FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE f.seccion=?", (s,)):
+        items.setdefault(i["factura_id"], []).append(i)
+    for f in filas:
+        its = items.get(f["id"], [])
+        f["filas"] = len(its)
+        f["suma"] = round(sum(i["total"] for i in its), 2)
+        f["cuadra"] = abs(f["suma"] - f["total_cobrar"]) < 0.05
+        f["estados"] = {e: sum(1 for i in its if i["estado"] == e) for e in ESTADOS}
+        f["vencidas"] = sum(1 for i in its if _vencida(i, fer, ahora))
+        f["avance"] = round(sum(AVANCE[i["estado"]] for i in its) / len(its)) if its else 0
+    return filas
+
+
+def _tipo_auto(seccion, total, tope):
+    return FCE if SECCIONES[seccion]["fce"] and total >= tope else FVE
+
+
+def detalle_factura(fid):
+    f = db.q1("SELECT * FROM fp_facturas WHERE id=?", (fid,))
+    if not f:
+        raise LookupError("Factura inexistente.")
+    fer, ahora, tope = atencion.feriados(), datetime.now(), config()["tope_fce"]
+    mails = {p["cuenta"].upper(): (p["mail"] or "").strip() for p in db.q("SELECT cuenta, mail FROM as_profesionales")}
+    arch = {}
+    for a in db.q("SELECT a.id, a.item_id, a.nombre, a.bytes, a.fecha, a.origen FROM fp_archivos a JOIN fp_items i ON i.id=a.item_id WHERE i.factura_id=? ORDER BY a.id", (fid,)):
+        arch.setdefault(a["item_id"], []).append(a)
+    items = db.q("SELECT id, profesional, matricula, resp_fiscal, exento, gravado, iva, debitado, total, estado, tipo_comp, mail, solicitada, solicitudes, mail_estado,"
+                 " confeccionada, origen_comp, completada, presentacion_id, lote, token_vence FROM fp_items WHERE factura_id=? ORDER BY profesional, id", (fid,))
+    codigos = {p["id"]: p["codigo"] for p in db.q("SELECT id, codigo FROM fp_presentaciones")}
+    for i in items:
+        m = mails.get((i["matricula"] or "").upper(), "")
+        i["mail_padron"] = atencion.mail_valido(m)
+        i["en_padron"] = (i["matricula"] or "").upper() in mails
+        i["vencida"] = _vencida(i, fer, ahora)
+        i["tipo_auto"] = _tipo_auto(f["seccion"], i["total"], tope)
+        i["archivos"] = arch.get(i["id"], [])
+        i["presentacion"] = codigos.get(i["presentacion_id"], "")
+    f["suma"] = round(sum(i["total"] for i in items), 2)
+    f["cuadra"] = abs(f["suma"] - f["total_cobrar"]) < 0.05
+    return {"factura": f, "items": items, "seccion": config()["secciones"][f["seccion"]], "tope_fce": tope}
+
+
+def eliminar_factura(fid, usuario):
+    """Solo si ninguna fila avanzó: sirve para corregir una carga equivocada."""
+    with db.tx() as c:
+        f = c.execute("SELECT * FROM fp_facturas WHERE id=?", (fid,)).fetchone()
+        if not f:
+            raise LookupError("Factura inexistente.")
+        if c.execute("SELECT 1 FROM fp_items WHERE factura_id=? AND estado<>'Pendiente'", (fid,)).fetchone():
+            raise ValueError("Esa factura ya tiene solicitudes o comprobantes: no se puede eliminar.")
+        c.execute("DELETE FROM fp_eventos WHERE item_id IN (SELECT id FROM fp_items WHERE factura_id=?)", (fid,))
+        c.execute("DELETE FROM fp_items WHERE factura_id=?", (fid,))
+        c.execute("DELETE FROM fp_facturas WHERE id=?", (fid,))
+    return {"numero": f["numero"], "seccion": f["seccion"]}
+
+
+def trazabilidad(item_id):
+    i = db.q1("SELECT i.*, f.numero, f.seccion FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE i.id=?", (item_id,))
+    if not i:
+        raise LookupError("Fila inexistente.")
+    for k in ("token_hash",):
+        i.pop(k, None)
+    return {"item": i, "eventos": db.q("SELECT fecha, usuario, tipo, detalle FROM fp_eventos WHERE item_id=? ORDER BY id", (item_id,)),
+            "archivos": db.q("SELECT id, nombre, bytes, fecha, origen FROM fp_archivos WHERE item_id=? ORDER BY id", (item_id,))}
+
+
+# ───────────────────────── solicitud de la factura individual ─────────────────────────
+
+def _texto_solicitud(f, i, sec, tipo):
+    os_n = sec["razon_social"] or f["os_nombre"]
+    concepto = (f"Honorarios Profesionales_{sec['nombre']}_Factura CMSC {f['numero']} "
+                f"Período desde {_dma(f['periodo_desde'])} hasta {_dma(f['periodo_hasta'])}")
+    p = [f"Estimado/a Dr./Dra. {i['profesional']}:",
+         "Solicitamos tenga a bien emitir el siguiente comprobante electrónico desde ARCA:",
+         f"Tipo de comprobante: {tipo}",
+         f"Datos del destinatario\nCUIT: {sec['cuit']}\nCondición fiscal: {sec['cond_fiscal']}\nRazón social: {os_n}",
+         f"Datos del importe por facturar\nNeto gravado: {_pesos(i['gravado'])}\nIVA (10,5%): {_pesos(i['iva'])}\nExento: {_pesos(i['exento'])}\nTotal factura: {_pesos(i['total'])}",
+         f"Concepto a facturar: {concepto}"]
+    if tipo == FCE:
+        p.append("Al ser una factura de crédito electrónica, debe colocar el CBU del emisor y elegir la opción de circulación abierta.")
+    p.append(f"A partir de esta solicitud cuenta con {PLAZO_HABILES} (dos) días hábiles como máximo para el envío. "
+             "Con el botón «Responder y adjuntar factura» nos la hace llegar sin necesidad de responder este mail.")
+    return f"Solicitud de factura · {sec['nombre']} · Factura CMSC {f['numero']}", p
+
+
+def _mail_estado(item_id, estado):
+    with db.tx() as c:
+        c.execute("UPDATE fp_items SET mail_estado=? WHERE id=?", (estado, item_id))
+        if estado != "enviado":
+            _evento(c, item_id, "sistema", "Mail no enviado", "El envío de mails no está configurado" if estado == "sin configurar" else "Falló el envío de la solicitud")
+
+
+def solicitar(ids, tipo, usuario, url_base):
+    """Manda la solicitud a cada profesional (mail del padrón). Sirve también para re-solicitar. Las filas sin mail válido no se solicitan
+    y se informan. tipo: "" = según el tope de FCE; o FCE / FVE para forzarlo."""
+    try:
+        ids = list(dict.fromkeys(int(x) for x in (ids or [])))
+    except (TypeError, ValueError):
+        raise ValueError("Selección inválida.") from None
+    if not ids:
+        raise ValueError("Tildá al menos una fila.")
+    if len(ids) > 500:
+        raise ValueError("Se pueden solicitar hasta 500 por vez.")
+    if tipo not in ("", FCE, FVE):
+        raise ValueError("Tipo de comprobante inválido.")
+    if not atencion.mail_configurado():
+        raise ValueError("El envío de mails no está configurado: no se pueden solicitar facturas.")
+    cfg = config()
+    hechas, sin_mail, envios = [], [], []
+    with db.tx() as c:
+        for iid in ids:
+            i = c.execute("SELECT * FROM fp_items WHERE id=?", (iid,)).fetchone()
+            if not i:
+                raise LookupError("Fila inexistente.")
+            f = c.execute("SELECT * FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
+            sec = cfg["secciones"][f["seccion"]]
+            if not (sec["cuit"] and sec["cond_fiscal"] and sec["razon_social"]):
+                raise ValueError(f"Faltan los datos fiscales de {sec['nombre']} (CUIT, condición fiscal y razón social): cargalos en Configuración.")
+            if i["estado"] not in ("Pendiente", "Solicitada"):
+                raise ValueError(f"{i['profesional']}: ya tiene el comprobante ({i['estado'].lower()}), no hace falta solicitarlo.")
+            if i["total"] <= 0:
+                raise ValueError(f"{i['profesional']}: el total a cobrar es cero, no hay nada que facturar.")
+            p = c.execute("SELECT mail FROM as_profesionales WHERE UPPER(cuenta)=?", ((i["matricula"] or "").upper(),)).fetchone()
+            mail = (p["mail"] or "").strip() if p else ""
+            if not atencion.mail_valido(mail):
+                sin_mail.append(f"{i['matricula']} · {i['profesional']}")
+                continue
+            tipo_i = tipo or _tipo_auto(f["seccion"], i["total"], cfg["tope_fce"])
+            token = secrets.token_urlsafe(16)
+            vence = (datetime.now() + timedelta(days=ENLACE_DIAS)).strftime("%Y-%m-%d %H:%M:%S")
+            otra = i["estado"] == "Solicitada"
+            c.execute("UPDATE fp_items SET estado='Solicitada', tipo_comp=?, mail=?, token_hash=?, token_vence=?, solicitada=?, solicitudes=solicitudes+1, mail_estado='enviando' WHERE id=?",
+                      (tipo_i, mail, hashlib.sha256(token.encode()).hexdigest(), vence, ahora_txt(), iid))
+            _evento(c, iid, usuario, "Re-solicitada" if otra else "Solicitada", f"{tipo_i} · mail a {mail}")
+            envios.append((iid, mail, dict(f), dict(i), sec, tipo_i, token))
+            hechas.append(iid)
+    for iid, mail, f, i, sec, tipo_i, token in envios:
+        asunto, parrafos = _texto_solicitud(f, i, sec, tipo_i)
+        enlace = f"{url_base.rstrip('/')}/factura/{token}"
+        atencion.enviar_mail([mail], asunto, "\n\n".join(parrafos + ["Responder y adjuntar factura: " + enlace, "Facturación · Colegio Médico del Sur del Chubut"]),
+                             f"{f['numero']} · {i['matricula']}", al_terminar=lambda estado, _i=iid: _mail_estado(_i, estado),
+                             html_cuerpo=_html(parrafos, ("Responder y adjuntar factura", enlace)))
+    return {"solicitadas": len(hechas), "sin_mail": sin_mail}
+
+
+def _html(parrafos, boton=None):
+    return atencion._html(parrafos, boton).replace("Atención al socio · Colegio", "Facturación · Colegio")
+
+
+# ───────────────────────── comprobantes ─────────────────────────
+
+def _validar(nombre, contenido):
+    limpio = re.sub(r"[^\w .()-]", "_", os.path.basename(str(nombre or "").replace("\\", "/")))[:120]
+    ext = limpio.rsplit(".", 1)[-1].lower() if "." in limpio else ""
+    if ext not in FIRMAS:
+        raise ValueError(f"«{limpio}»: el comprobante debe ser un archivo PDF, PNG o JPG.")
+    if not contenido:
+        raise ValueError(f"«{limpio}» está vacío.")
+    if len(contenido) > MAX_COMP:
+        raise ValueError(f"«{limpio}» supera los 5 MB.")
+    if not any(contenido.startswith(x) for x in FIRMAS[ext]):
+        raise ValueError(f"El contenido de «{limpio}» no corresponde a su tipo de archivo.")
+    return "jpg" if ext == "jpeg" else ext, limpio
+
+
+def _adjuntar(c, item, nombre, contenido, origen, usuario):
+    if item["estado"] == "Completada":
+        raise ValueError("Esa fila ya está completada: no admite más comprobantes.")
+    if c.execute("SELECT COUNT(*) FROM fp_archivos WHERE item_id=?", (item["id"],)).fetchone()[0] >= 6:
+        raise ValueError("Esa fila ya tiene el máximo de archivos (6).")
+    ext, limpio = _validar(nombre, contenido)
+    archivo = f"{uuid.uuid4().hex}.{ext}"
+    ruta = os.path.join(DIR, archivo)
+    with open(ruta, "wb") as fh:
+        fh.write(contenido)
+    os.chmod(ruta, 0o600)
+    c.execute("INSERT INTO fp_archivos(item_id, archivo, nombre, bytes, fecha, origen) VALUES (?,?,?,?,?,?)", (item["id"], archivo, limpio, len(contenido), ahora_txt(), origen))
+    if item["estado"] != "Confeccionada":
+        c.execute("UPDATE fp_items SET estado='Confeccionada', confeccionada=?, origen_comp=? WHERE id=?", (ahora_txt(), origen, item["id"]))
+    _evento(c, item["id"], usuario, "Confeccionada" if item["estado"] != "Confeccionada" else "Comprobante agregado",
+            f"«{limpio}» · {'enviado por el profesional desde el mail' if origen == 'mail' else 'cargado por el analista'}")
+    return limpio
+
+
+def adjuntar_analista(item_id, nombre, contenido, usuario):
+    with db.tx() as c:
+        i = c.execute("SELECT * FROM fp_items WHERE id=?", (item_id,)).fetchone()
+        if not i:
+            raise LookupError("Fila inexistente.")
+        limpio = _adjuntar(c, i, nombre, contenido, "analista", usuario)
+        f = c.execute("SELECT numero FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
+    return {"numero": f["numero"], "matricula": i["matricula"], "archivo": limpio}
+
+
+def _por_token(c, token):
+    if not re.match(r"^[A-Za-z0-9_-]{16,40}$", str(token or "")):
+        return None
+    return c.execute("SELECT * FROM fp_items WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+
+
+def respuesta_info(token):
+    """Lo que ve el profesional al abrir el enlace del mail. No expone nada más que su propia fila."""
+    with db.tx() as c:
+        i = _por_token(c, token)
+        if not i:
+            return None
+        f = c.execute("SELECT numero, seccion, periodo_desde, periodo_hasta FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
+        n = c.execute("SELECT COUNT(*) FROM fp_archivos WHERE item_id=?", (i["id"],)).fetchone()[0]
+    return {"profesional": i["profesional"], "os": SECCIONES[f["seccion"]]["nombre"], "factura": f["numero"], "tipo": i["tipo_comp"], "total": i["total"],
+            "periodo": f"{_dma(f['periodo_desde'])} al {_dma(f['periodo_hasta'])}", "recibidos": n,
+            "cerrada": i["estado"] == "Completada", "vencido": (i["token_vence"] or "") < ahora_txt()}
+
+
+def respuesta_registrar(token, nombre, contenido):
+    with db.tx() as c:
+        i = _por_token(c, token)
+        if not i:
+            raise LookupError("El enlace no es válido.")
+        if i["estado"] == "Completada":
+            raise ValueError("Esta factura ya fue presentada: no admite más comprobantes.")
+        if (i["token_vence"] or "") < ahora_txt():
+            raise ValueError("El enlace venció. Comunicate con Facturación del Colegio.")
+        if not nombre:
+            raise ValueError("Adjuntá la factura: es obligatoria.")
+        limpio = _adjuntar(c, i, nombre, contenido, "mail", i["profesional"])
+        f = c.execute("SELECT numero FROM fp_facturas WHERE id=?", (i["factura_id"],)).fetchone()
+    return {"numero": f["numero"], "matricula": i["matricula"], "profesional": i["profesional"], "archivo": limpio}
+
+
+def ruta_archivo(aid):
+    a = db.q1("SELECT a.archivo, a.nombre, i.matricula FROM fp_archivos a JOIN fp_items i ON i.id=a.item_id WHERE a.id=?", (aid,))
+    if not a or not re.match(r"^[0-9a-f]{32}\.(pdf|png|jpg)$", a["archivo"]):
+        raise LookupError("Archivo inexistente.")
+    ruta = os.path.join(DIR, a["archivo"])
+    if not os.path.isfile(ruta):
+        raise LookupError("El archivo ya no está en el servidor.")
+    return ruta, a["nombre"], a["matricula"]
+
+
+# ───────────────────────── presentación ─────────────────────────
+
+def _confeccionadas(c, ids, modalidad):
+    try:
+        ids = list(dict.fromkeys(int(x) for x in (ids or [])))
+    except (TypeError, ValueError):
+        raise ValueError("Selección inválida.") from None
+    if not ids:
+        raise ValueError("Tildá al menos una fila.")
+    if len(ids) > 500:
+        raise ValueError("Se pueden presentar hasta 500 por vez.")
+    items, seccion = [], None
+    for iid in ids:
+        i = c.execute("SELECT i.*, f.seccion, f.numero FROM fp_items i JOIN fp_facturas f ON f.id=i.factura_id WHERE i.id=?", (iid,)).fetchone()
+        if not i:
+            raise LookupError("Fila inexistente.")
+        if i["estado"] != "Confeccionada":
+            raise ValueError(f"{i['profesional']}: solo se presentan las filas con el comprobante adjunto (estado Confeccionada).")
+        if seccion and i["seccion"] != seccion:
+            raise ValueError("Las filas tildadas son de obras sociales distintas.")
+        seccion = i["seccion"]
+        items.append(i)
+    if SECCIONES[seccion]["presentacion"] != modalidad:
+        raise ValueError(f"{SECCIONES[seccion]['nombre']} se presenta por el portal con número de lote." if modalidad == "mail"
+                         else f"{SECCIONES[seccion]['nombre']} se presenta enviando el ZIP por mail.")
+    return items, seccion
+
+
+def _codigo(c):
+    n = c.execute("SELECT COUNT(*) FROM fp_presentaciones").fetchone()[0] + 1
+    return f"P{n:06d}"
+
+
+def _zip(c, items):
+    """ZIP con los comprobantes de las filas. Cada archivo lleva matrícula y nombre para que la obra social lo identifique."""
+    buf, usados = io.BytesIO(), set()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for i in items:
+            archivos = c.execute("SELECT archivo, nombre FROM fp_archivos WHERE item_id=? ORDER BY id", (i["id"],)).fetchall()
+            if not archivos:
+                raise ValueError(f"{i['profesional']}: no tiene el comprobante adjunto.")
+            for n, a in enumerate(archivos, 1):
+                base = re.sub(r"[^\w .-]", "_", f"{i['matricula']}_{i['profesional']}")[:80]
+                nombre = f"{base}{'_' + str(n) if len(archivos) > 1 else ''}.{a['archivo'].rsplit('.', 1)[-1]}"
+                while nombre in usados:
+                    nombre = "_" + nombre
+                usados.add(nombre)
+                with open(os.path.join(DIR, a["archivo"]), "rb") as fh:
+                    z.writestr(nombre, fh.read())
+    return buf.getvalue()
+
+
+def zip_de(ids):
+    with db.tx() as c:
+        try:
+            ids = [int(x) for x in ids]
+        except (TypeError, ValueError):
+            raise ValueError("Selección inválida.") from None
+        items = [c.execute("SELECT * FROM fp_items WHERE id=?", (i,)).fetchone() for i in ids[:500]]
+        if not items or any(i is None for i in items):
+            raise LookupError("Fila inexistente.")
+        return _zip(c, items)
+
+
+def _pres_estado(pid, estado):
+    with db.tx() as c:
+        c.execute("UPDATE fp_presentaciones SET mail_estado=? WHERE id=?", (estado, pid))
+
+
+def presentar_mail(ids, destinos, usuario):
+    """SWISS, OSDE y SEROS: arma el ZIP con los comprobantes tildados, lo envía a los mails elegidos y completa las filas."""
+    if not atencion.mail_configurado():
+        raise ValueError("El envío de mails no está configurado: no se puede enviar la presentación.")
+    cfg = config()
+    with db.tx() as c:
+        items, seccion = _confeccionadas(c, ids, "mail")
+        permitidos = [m.strip() for m in cfg["secciones"][seccion]["mails"].split(",") if m.strip()]
+        destinos = [m for m in dict.fromkeys(str(x).strip() for x in (destinos or [])) if m]
+        if not destinos:
+            raise ValueError("Elegí al menos un mail de destino.")
+        if any(m not in permitidos for m in destinos):
+            raise ValueError("Solo se puede enviar a los mails cargados en Configuración para esa obra social.")
+        contenido = _zip(c, items)
+        if len(contenido) > ZIP_MAX:
+            raise ValueError(f"El ZIP pesa {len(contenido) / 1048576:.1f} MB y supera los 15 MB que admite el mail: enviá menos comprobantes por vez.")
+        codigo, total = _codigo(c), round(sum(i["total"] for i in items), 2)
+        pid = c.execute("INSERT INTO fp_presentaciones(codigo, seccion, fecha, usuario, destino, cantidad, total, mail_estado) VALUES (?,?,?,?,?,?,?,'enviando')",
+                        (codigo, seccion, ahora_txt(), usuario, ", ".join(destinos), len(items), total)).lastrowid
+        for i in items:
+            c.execute("UPDATE fp_items SET estado='Completada', completada=?, presentacion_id=?, token_hash=NULL WHERE id=?", (ahora_txt(), pid, i["id"]))
+            _evento(c, i["id"], usuario, "Completada", f"Presentación {codigo} enviada por mail a {', '.join(destinos)}")
+        facturas = sorted({i["numero"] for i in items})
+    nombre = SECCIONES[seccion]["nombre"]
+    parrafos = ["Estimados:", f"Adjuntamos {len(items)} comprobante(s) de profesionales del Colegio Médico del Sur del Chubut correspondientes a {nombre}, "
+                              f"factura(s) {', '.join(facturas)}, por un total de {_pesos(total)}.", f"Código de presentación: {codigo}"]
+    atencion.enviar_mail(destinos, f"Presentación de comprobantes {codigo} · {nombre}", "\n\n".join(parrafos + ["Facturación · Colegio Médico del Sur del Chubut"]), codigo,
+                         al_terminar=lambda estado: _pres_estado(pid, estado), html_cuerpo=_html(parrafos), adjuntos=[(f"{codigo}_{seccion}.zip", contenido)])
+    return {"codigo": codigo, "cantidad": len(items), "destinos": destinos, "seccion": seccion}
+
+
+def presentar_lote(ids, lote, usuario):
+    """MEDIFE: se sube al portal y se completa recién al cargar el número de lote."""
+    lote = _txt(lote, 40)
+    if not re.match(r"^[\w./-]{2,40}$", lote):
+        raise ValueError("Cargá el número de lote de MEDIFE.")
+    with db.tx() as c:
+        items, seccion = _confeccionadas(c, ids, "portal")
+        codigo = _codigo(c)
+        pid = c.execute("INSERT INTO fp_presentaciones(codigo, seccion, fecha, usuario, destino, cantidad, total, lote, mail_estado) VALUES (?,?,?,?,?,?,?,?,'')",
+                        (codigo, seccion, ahora_txt(), usuario, "Portal", len(items), round(sum(i["total"] for i in items), 2), lote)).lastrowid
+        for i in items:
+            c.execute("UPDATE fp_items SET estado='Completada', completada=?, presentacion_id=?, lote=?, token_hash=NULL WHERE id=?", (ahora_txt(), pid, lote, i["id"]))
+            _evento(c, i["id"], usuario, "Completada", f"Presentación {codigo} · subida al portal · lote {lote}")
+    return {"codigo": codigo, "cantidad": len(items), "lote": lote, "seccion": seccion}
+
+
+def listar_presentaciones():
+    return db.q("SELECT * FROM fp_presentaciones ORDER BY id DESC LIMIT 500")
+
+
+def resumen():
+    """Para la tarjeta de la pantalla de entrada."""
+    fer, ahora = atencion.feriados(), datetime.now()
+    its = db.q("SELECT estado, solicitada FROM fp_items")
+    return {"pendientes": sum(1 for i in its if i["estado"] in ("Pendiente", "Solicitada")), "confeccionadas": sum(1 for i in its if i["estado"] == "Confeccionada"),
+            "vencidas": sum(1 for i in its if _vencida(i, fer, ahora))}

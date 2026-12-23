@@ -1,0 +1,277 @@
+"""Relevamiento de facturas emitidas en EVWEB (Facturación → Seguimiento de Facturas) y de su composición por profesional.
+
+Lee las tablas por el texto de sus encabezados, no por posiciones fijas. Si la pantalla no es la esperada, guarda el HTML
+que encontró en la carpeta de diagnóstico para poder ajustar el relevamiento sin adivinar."""
+import os
+import re
+import time
+from urllib.parse import urljoin
+
+from .evweb_bot import EVWEB_URL
+
+LISTA = "/frmConsultarFacturacion.aspx"
+DETALLE = "/frmConsultarFacturacionDetalles.aspx?IdFacturacion={}"
+
+# Devuelve las tablas del documento: encabezados y, por fila, el texto de cada celda (con el title si el texto está cortado) y su HTML.
+JS_TABLAS = """() => [...document.querySelectorAll('table')].map(t => {
+  const filas = [...t.querySelectorAll('tr')];
+  const cab = filas.find(r => r.querySelectorAll('th').length) || filas[0];
+  if (!cab) return null;
+  const txt = c => { const a = (c.innerText || '').trim(), b = (c.getAttribute('title') || (c.querySelector('[title]') || {title: ''}).title || '').trim();
+                     return a.endsWith('...') && b ? b : a; };
+  return { cab: [...cab.children].map(c => (c.innerText || '').trim()),
+           filas: filas.filter(r => r !== cab && r.querySelectorAll('td').length).map(r => ({ c: [...r.children].map(txt), h: r.outerHTML.slice(0, 6000) })) };
+}).filter(Boolean)"""
+
+
+# Busca el campo «Obra Social» del filtro (por su id, nombre, texto de ayuda o etiqueta) y el botón de buscar. Si es una lista, elige
+# la opción del código; si es un campo de texto lo deja marcado para escribir el código.
+JS_FILTRO = """(codigo) => {
+  const visible = e => !!(e.offsetWidth || e.offsetHeight);
+  const rot = e => { let t = [e.id, e.name, e.placeholder, e.title, e.getAttribute('aria-label')].join(' ');
+    if (e.id) { const l = document.querySelector('label[for="' + e.id + '"]'); if (l) t += ' ' + l.innerText; }
+    const c = e.closest('label, td, div'); if (c) t += ' ' + (c.innerText || '').slice(0, 60);
+    return t.toLowerCase(); };
+  const campos = [...document.querySelectorAll('select, input[type=text], input[type=search], input[type=number], input:not([type])')].filter(visible);
+  const c = campos.find(e => /obra|o\\.?\\s?social|financiador/.test([e.id, e.name, e.placeholder].join(' ').toLowerCase())) || campos.find(e => /obra\\s*social/.test(rot(e)));
+  if (!c) return '';
+  const b = [...document.querySelectorAll('button, input[type=submit], input[type=button], a.btn')].filter(visible)
+    .find(e => /buscar|consultar|filtrar|aplicar/i.test((e.innerText || e.value || e.title || '')));
+  if (b) b.setAttribute('data-fp', 'buscar');
+  if (c.tagName === 'SELECT') {
+    const o = [...c.options].find(o => o.value === codigo || o.text.includes(codigo));
+    if (!o) return 'sin-opcion';
+    c.value = o.value; c.dispatchEvent(new Event('change', { bubbles: true })); return 'lista';
+  }
+  c.setAttribute('data-fp', 'os'); return 'texto';
+}"""
+
+
+def _filtrar(page, codigo):
+    """Pone el código de la obra social en el filtro de la pantalla, si lo encuentra. Devuelve cómo lo hizo ('' si no hay filtro)."""
+    for fr in page.frames:
+        try:
+            modo = fr.evaluate(JS_FILTRO, codigo)
+        except Exception:
+            continue
+        if not modo or modo == "sin-opcion":
+            if modo:
+                return modo
+            continue
+        try:
+            if modo == "texto":      # campo con sugerencias: se escribe el código y se elige «10077 - …» de la lista
+                fr.fill("[data-fp=os]", "")
+                fr.type("[data-fp=os]", codigo, delay=120)
+                elegido = False
+                for _ in range(8):
+                    time.sleep(0.7)
+                    if codigo in (fr.input_value("[data-fp=os]") or "") and " - " in fr.input_value("[data-fp=os]"):
+                        elegido = True
+                        break
+                    sug = fr.locator("li, a, div, span, option").filter(has_text=re.compile(r"^\s*" + re.escape(codigo) + r"\s*-")).locator("visible=true")
+                    if sug.count():
+                        sug.last.click(timeout=3000)
+                        elegido = True
+                        break
+                if not elegido:
+                    fr.press("[data-fp=os]", "ArrowDown")
+                    fr.press("[data-fp=os]", "Enter")
+            if fr.locator("[data-fp=buscar]").count():
+                time.sleep(0.5)
+                fr.click("[data-fp=buscar]", timeout=5000)
+        except Exception:
+            pass
+        time.sleep(4)
+        return modo
+    return ""
+
+
+def _abrir_detalle(page, numero):
+    """Abre la composición desde la lista: engranaje de la fila → «Ver detalles». Devuelve True si pudo hacer los clics."""
+    for fr in page.frames:
+        try:
+            fila = fr.locator("tr").filter(has_text=numero).last
+            if not fila.count():
+                continue
+            fila.locator("button, a, [data-bs-toggle], [data-toggle], i, svg, img").locator("visible=true").first.click(timeout=5000)
+            time.sleep(0.8)
+            ver = fr.get_by_text(re.compile(r"ver\s+detalles?", re.I)).locator("visible=true")
+            if not ver.count():
+                continue
+            ver.first.click(timeout=5000)
+            return True
+        except Exception:
+            continue
+    return False
+
+
+def _lista(page, codigo, progreso, res, avisar=True):
+    """Abre Seguimiento de Facturas, filtra por la obra social y devuelve la tabla (idx, cab, filas)."""
+    page.goto(urljoin(page.url, LISTA), timeout=60000)
+    necesarias = ("factura", "obrasocial")
+    idx, cab, filas = None, None, []
+    for _ in range(8):       # el contenido se carga dentro de un marco; la tabla puede aparecer recién al buscar
+        time.sleep(2)
+        idx, cab, filas = _tabla(page.frames, necesarias)
+        if idx or any("ConsultarFacturacion" in (f.url or "") and f != page.main_frame for f in page.frames):
+            break
+    if codigo:               # en EVWEB se filtra poniendo el código de la obra social
+        if avisar:
+            progreso(f"Filtrando por la obra social {codigo}…", 0.16)
+        filtro = _filtrar(page, codigo)
+        res["filtrado"] = filtro in ("texto", "lista")
+        if filtro in ("texto", "lista"):
+            for _ in range(12):
+                idx, cab, filas = _tabla(page.frames, necesarias)
+                if idx and filas:
+                    break
+                time.sleep(2)
+        elif avisar and filtro == "sin-opcion":
+            res["avisos"].append(f"La lista de obras sociales de EVWEB no tiene el código {codigo}.")
+        elif avisar:
+            res["avisos"].append("No encontré el campo para filtrar por obra social: leí la lista tal como la muestra EVWEB.")
+    return idx, cab, filas
+
+
+def _norm(t):
+    return re.sub(r"[^a-z]", "", str(t or "").lower().replace("ó", "o").replace("í", "i").replace("é", "e").replace("á", "a").replace("ú", "u"))
+
+
+def _tabla(frames, necesarias):
+    """Primera tabla (en cualquier marco) cuyos encabezados incluyen todas las columnas necesarias. Devuelve (índices por columna, filas)."""
+    for fr in frames:
+        try:
+            tablas = fr.evaluate(JS_TABLAS)
+        except Exception:
+            continue
+        for t in tablas:
+            cab = [_norm(x) for x in t["cab"]]
+            if all(any(c.startswith(n) for c in cab) for n in necesarias):
+                return True, cab, t["filas"]
+    return None, None, []
+
+
+def _diagnostico(page, carpeta, nombre):
+    try:
+        os.makedirs(carpeta, mode=0o700, exist_ok=True)
+        partes = []
+        for fr in page.frames:
+            try:
+                partes.append(f"<!-- MARCO: {fr.url} -->\n" + fr.content())
+            except Exception:
+                pass
+        ruta = os.path.join(carpeta, nombre)
+        with open(ruta, "w", encoding="utf-8") as fh:
+            fh.write("\n\n".join(partes))
+        os.chmod(ruta, 0o600)
+        return nombre
+    except Exception:
+        return ""
+
+
+def _col(cab, *nombres):
+    for n in nombres:
+        for i, c in enumerate(cab):
+            if c.startswith(n):
+                return i
+    return None
+
+
+def relevar(usuario, clave, claves_os, ya_cargadas, progreso, carpeta_diag, headless=True, maximo=12, codigo="", mes=""):
+    """claves_os: textos que identifican a la obra social en la columna «Obra Social» (p. ej. ("MEDIFE",)).
+    ya_cargadas: números de factura que ya están en la app (no se vuelven a abrir).
+    Devuelve {"facturas": [{numero, os_nombre, ..., filas: [...]}], "avisos": [...], "error": str|None, "diagnostico": archivo|""}."""
+    from playwright.sync_api import sync_playwright
+
+    res = {"facturas": [], "avisos": [], "error": None, "diagnostico": ""}
+    sello = time.strftime("%Y%m%d-%H%M%S")
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=headless, args=["--no-sandbox"])
+        page = browser.new_context(viewport={"width": 1920, "height": 1080}).new_page()
+        try:
+            progreso("Iniciando sesión en EVWEB…", 0.05)
+            page.goto(EVWEB_URL, timeout=60000)
+            page.fill("input[name='UserName']", usuario)
+            page.fill("#Password", clave)
+            page.click("button[type='submit']")
+            try:
+                page.wait_for_load_state("domcontentloaded", timeout=20000)
+            except Exception:
+                pass
+            time.sleep(2)
+            if "Login" in (page.url or ""):
+                raise RuntimeError("Login fallido: verificá usuario y contraseña de EVWEB.")
+            progreso("Abriendo Seguimiento de Facturas…", 0.12)
+            idx, cab, filas = _lista(page, codigo, progreso, res)
+            filtrado = res.pop("filtrado", False)
+            if not idx and filtrado:     # se buscó y EVWEB no mostró ninguna factura
+                res["diagnostico"] = _diagnostico(page, carpeta_diag, f"lista-{sello}.html")
+                res["avisos"].append(f"EVWEB no mostró facturas al buscar la obra social {codigo}.")
+                return res
+            if not idx:
+                res["diagnostico"] = _diagnostico(page, carpeta_diag, f"lista-{sello}.html")
+                raise RuntimeError("No encontré la tabla de facturas en «Seguimiento de Facturas» (la pantalla no es la esperada).")
+            c_fac, c_os, c_tot = _col(cab, "factura"), _col(cab, "obrasocial"), _col(cab, "totalacobrar", "totalacob", "acobrar")
+            if c_tot is None:
+                res["diagnostico"] = _diagnostico(page, carpeta_diag, f"lista-{sello}.html")
+                raise RuntimeError("La lista de facturas no trae la columna «Total a cobrar».")
+            otras = {k: _col(cab, n) for k, n in (("resp_fiscal", "rfiscal"), ("presentacion", "presentacion"), ("emision", "emision"),
+                                                  ("vencimiento", "vencimiento"), ("iva", "iva"), ("total_facturado", "totalfacturado"))}
+            candidatas = []
+            for f in filas:
+                c = f["c"]
+                if max(c_fac, c_os, c_tot) >= len(c):
+                    continue
+                m = re.search(r"\d{4,5}-\d{8}", c[c_fac])
+                if not m or not any(k.upper() in c[c_os].upper() for k in claves_os):
+                    continue
+                ident = re.search(r"IdFacturacion=(\d+)", f["h"]) or re.search(r"(?:Detalle|Ver|Consultar)\w*\(\s*'?(\d+)", f["h"])
+                candidatas.append({"numero": m.group(0), "os_nombre": c[c_os], "total_cobrar": c[c_tot], "id_evweb": ident.group(1) if ident else "",
+                                   **{k: (c[i] if i is not None and i < len(c) else "") for k, i in otras.items()}})
+            if mes:                  # solo las emitidas en el mes pedido (AAAA-MM); si no trae emisión, vale la presentación
+                def _mes(f):
+                    m = re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", f.get("emision") or "") or re.search(r"(\d{1,2})/(\d{1,2})/(\d{4})", f.get("presentacion") or "")
+                    return f"{m.group(3)}-{int(m.group(2)):02d}" if m else ""
+                todas = len(candidatas)
+                candidatas = [f for f in candidatas if _mes(f) in (mes, "")]
+                res["avisos"].append(f"Emitidas en {mes[5:]}/{mes[:4]}: {len(candidatas)} de {todas} facturas de la obra social.")
+            nuevas = [f for f in candidatas if f["numero"] not in ya_cargadas]
+            if not candidatas and not mes:       # puede ser cierto, o que el filtro no se haya aplicado: queda la pantalla para revisarlo
+                res["diagnostico"] = _diagnostico(page, carpeta_diag, f"lista-{sello}.html")
+            res["avisos"].append(f"Facturas de la obra social en pantalla: {len(candidatas)} · ya cargadas: {len(candidatas) - len(nuevas)} · nuevas: {len(nuevas)}")
+            if len(nuevas) > maximo:
+                res["avisos"].append(f"Se relevan las {maximo} más recientes; el resto queda para el próximo relevamiento.")
+                nuevas = nuevas[:maximo]
+            for n, f in enumerate(nuevas):
+                progreso(f"Composición de la factura {f['numero']} ({n + 1}/{len(nuevas)})…", 0.2 + 0.7 * n / max(1, len(nuevas)))
+                if f["id_evweb"]:
+                    page.goto(urljoin(page.url, DETALLE.format(f["id_evweb"])), timeout=60000)
+                else:                # sin enlace en la fila: engranaje → «Ver detalles», volviendo a la lista para cada factura
+                    if n:
+                        _lista(page, codigo, progreso, res, avisar=False)
+                    if not _abrir_detalle(page, f["numero"]):
+                        res["diagnostico"] = _diagnostico(page, carpeta_diag, f"lista-{sello}.html")
+                        raise RuntimeError(f"Encontré la factura {f['numero']} pero no pude abrir «Ver detalles».")
+                idx, cab, filas_d = None, None, []
+                for _ in range(15):
+                    time.sleep(2)
+                    idx, cab, filas_d = _tabla(page.frames, ("profesional", "matricula", "totalacobrar"))
+                    if idx:
+                        break
+                if not idx:
+                    res["diagnostico"] = _diagnostico(page, carpeta_diag, f"detalle-{sello}.html")
+                    raise RuntimeError(f"No encontré la composición por profesional de la factura {f['numero']}.")
+                cols = {k: _col(cab, n) for k, n in (("profesional", "profesional"), ("matricula", "matricula"), ("resp_fiscal", "responsabilidad"),
+                                                     ("exento", "exento"), ("gravado", "gravado"), ("iva", "iva"), ("debitado", "debitado"), ("total", "totalacobrar"))}
+                f["filas"] = [{k: (r["c"][i] if i is not None and i < len(r["c"]) else "") for k, i in cols.items()}
+                              for r in filas_d if cols["profesional"] < len(r["c"]) and r["c"][cols["profesional"]].strip()
+                              and not r["c"][cols["profesional"]].strip().lower().startswith("total")]
+                res["facturas"].append(f)
+            return res
+        except Exception as e:
+            if not res["diagnostico"]:
+                res["diagnostico"] = _diagnostico(page, carpeta_diag, f"error-{sello}.html")
+            res["error"] = str(e)
+            return res
+        finally:
+            browser.close()

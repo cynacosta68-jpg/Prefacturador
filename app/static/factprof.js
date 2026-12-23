@@ -1,0 +1,256 @@
+"use strict";
+/* Facturación a profesionales. Usa los ayudantes de app.js y atencion.js; todo texto de datos pasa por esc(). */
+
+const FP_SECCIONES = [["fp_relevar", "Relevar y seguimiento"], ["fp_present", "Presentaciones"], ["fp_config", "Configuración"]];
+const FP = { sub: "MEDIFE", factura: null, sel: new Set(), cfg: null, poll: null };
+const FP_TIPOS = ["Factura de crédito electrónica (FCE)", "Factura electrónica"];
+const fpEstado = i => `<span class="et ${{ Pendiente: "avi", Solicitada: "info", Confeccionada: "info", Completada: "ok" }[i.estado]}">${esc(i.estado)}</span>`
+  + (i.vencida ? ` <span class="et mal">Sin respuesta</span>` : "") + (i.mail_estado === "error" || i.mail_estado === "sin configurar" ? ` <span class="et mal">Mail no salió</span>` : "");
+const fpAvance = n => `<span class="fpAv"><progress max="100" value="${n}"></progress><b>${n}%</b></span>`;
+const fpCfg = async () => (FP.cfg = await api("/api/factprof/config"));
+
+VISTAS.fp_relevar = async () => {
+  $("#subtitulo").textContent = "Facturas individuales de los profesionales que cada obra social exige para pagar.";
+  await fpCfg();
+  if (FP.factura) return fpComposicion();
+  const S_ = FP.cfg.secciones, sec = S_[FP.sub], r = await api("/api/factprof/facturas?seccion=" + FP.sub);
+  const faltan = !(sec.cuit && sec.cond_fiscal && sec.razon_social);
+  $("#vista").innerHTML = `<div class="asPest" role="tablist">${Object.entries(S_).map(([k, s]) => `<button role="tab" aria-selected="${k === FP.sub}" data-fsub="${k}" class="${k === FP.sub ? "activo" : ""}">${esc(s.nombre)}</button>`).join("")}</div>
+    ${faltan ? `<div class="aviso">Faltan los datos fiscales de ${esc(sec.nombre)} (CUIT, condición fiscal y razón social). Cargalos en Configuración: van en el mail de solicitud de factura.</div>` : ""}
+    ${FP.cfg.mail_configurado ? "" : `<div class="aviso">El envío de mails no está configurado: no se van a poder solicitar facturas ni enviar presentaciones.</div>`}
+    <div class="barra">${FP.sub === "SEROS" ? `<a class="btn" href="${esc(sec.portal)}" target="_blank" rel="noopener noreferrer">Abrir la extranet de SEROS</a>` : `<button class="btn primario" id="fpRel">Iniciar relevamiento</button>`}
+      <button class="btn" id="fpMan">Cargar ${FP.sub === "SEROS" ? "relevamiento" : "factura"} a mano</button>
+      <span class="suave">${FP.sub === "SEROS" ? "SEROS se releva desde su extranet: por ahora se carga a mano." : `EVWEB · obra social ${esc(sec.codigo)} · facturas emitidas en el mes · no duplica las ya cargadas`}</span></div>
+    ${FP.sub === "SEROS" ? "" : fpAuto(FP.cfg, FP.sub)}
+    <div id="fpJob"></div>
+    ${tabla([{ k: "numero", t: FP.sub === "SEROS" ? "Relevamiento" : "Factura" }, { k: "os_nombre", t: "Obra social" }, { k: "presentacion", t: "Presentación", f: f => asFecha(f.presentacion) },
+      { k: "emision", t: "Emisión", f: f => asFecha(f.emision) }, { k: "vencimiento", t: "Vencimiento", f: f => asFecha(f.vencimiento) },
+      { k: "total_cobrar", t: "Total a cobrar", num: true, f: f => pesos(f.total_cobrar) + (f.cuadra ? "" : ` <span class="et mal" title="La suma de la composición es ${pesos(f.suma)}">No cuadra</span>`) },
+      { k: "filas", t: "Profesionales", num: true }, { k: "est", t: "Pend. · Solic. · Conf. · Compl.", f: f => `${f.estados.Pendiente} · ${f.estados.Solicitada} · ${f.estados.Confeccionada} · ${f.estados.Completada}` + (f.vencidas ? ` <span class="et mal">${f.vencidas} sin respuesta</span>` : "") },
+      { k: "avance", t: "Avance", f: f => fpAvance(f.avance) }], r.filas,
+    { vacio: FP.sub === "SEROS" ? "Todavía no hay relevamientos de SEROS." : "Todavía no hay facturas relevadas. Usá «Iniciar relevamiento» o cargá una a mano.", acciones: f => `<button class="btn mini" data-fac="${f.id}">Ver composición</button>` })}`;
+  $$("[data-fsub]").forEach(b => b.onclick = () => { FP.sub = b.dataset.fsub; asRecargar(); });
+  $$("[data-fac]").forEach(b => b.onclick = () => { FP.factura = +b.dataset.fac; FP.sel = new Set(); asRecargar(); });
+  $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => { FP.factura = +tr.dataset.id; FP.sel = new Set(); asRecargar(); });
+  if ($("#fpRel")) $("#fpRel").onclick = fpFormRelevar;
+  $("#fpMan").onclick = fpFormManual;
+};
+
+function fpAuto(c, k) {
+  const a = c.auto[k] || {}, ult = a.fecha ? `Última actualización ${esc(a.modo)}: ${asFecha(a.fecha.slice(0, 10))} ${esc(a.fecha.slice(11, 16))} · ${esc(a.texto)}` : "Todavía no se actualizó.";
+  if (c.evweb.pausa) return `<div class="aviso">La actualización diaria está en pausa: ${esc(c.evweb.pausa)}</div><p class="suave">${ult}</p>`;
+  return `<p class="suave">${c.evweb.usuario ? "Se actualiza sola todos los días con las facturas emitidas en el mes." : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>`;
+}
+
+function fpFormRelevar() {
+  const sec = FP.cfg.secciones[FP.sub], guardado = FP.cfg.evweb.usuario && !FP.cfg.evweb.pausa, hoy = new Date(), mesHoy = `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, "0")}`;
+  modal(`<h3>Iniciar relevamiento · ${esc(sec.nombre)}</h3>
+    <p class="suave">El sistema entra a EVWEB con el usuario del referente, busca en «Seguimiento de Facturas» las de la obra social ${esc(sec.codigo)} y trae la composición por profesional de las que todavía no estén cargadas. El usuario y la contraseña no se guardan.</p>
+    <form id="fRel" novalidate><div class="rejilla"><label>Facturas emitidas en el mes<input type="month" name="mes" value="${mesHoy}" max="${mesHoy}" required></label>
+      ${guardado ? `<p class="suave ancha">Se usa el usuario de EVWEB guardado en Configuración (${esc(FP.cfg.evweb.usuario)}).</p>` : `<label>Usuario de EVWEB<input name="usuario" autocomplete="off" required></label>
+      <label>Contraseña de EVWEB<input type="password" name="clave" autocomplete="off" required></label>`}</div>${AS_PIE("Iniciar relevamiento")}</form>`);
+  asEnvio($("#fRel"), async d => {
+    if (!guardado && (!d.usuario.trim() || !d.clave)) throw new Error("Ingresá usuario y contraseña de EVWEB.");
+    const r = await api("/api/factprof/relevar", { json: { seccion: FP.sub, mes: d.mes, usuario: (d.usuario || "").trim(), clave: d.clave || "" } });
+    cerrarModal(); fpSeguir(r.job);
+  });
+}
+
+function fpSeguir(jid) {
+  clearInterval(S.pollBot);
+  const pintar = async () => {
+    const caja = $("#fpJob"); if (!caja) return clearInterval(S.pollBot);
+    const { job } = await api("/api/factprof/job?id=" + jid); if (!job) return clearInterval(S.pollBot);
+    const fin = job.estado !== "corriendo", res = job.resultado || {};
+    caja.innerHTML = `<div class="aviso ${job.estado === "error" ? "" : fin ? "ok" : "info"}" role="status">
+      ${fin ? "" : `<progress max="1" value="${job.progreso[1]}"></progress> `}<b>${esc(job.estado === "error" ? "El relevamiento no terminó: " + job.error : job.progreso[0])}</b>
+      ${fin && res.nuevas ? `<br>Facturas nuevas: ${res.nuevas.length ? esc(res.nuevas.join(", ")) : "ninguna"}.` : ""}
+      ${job.avisos.map(a => `<br>${esc(a)}`).join("")}
+      ${fin && res.diagnostico ? `<br>Se guardó lo que mostró EVWEB para poder ajustar el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(res.diagnostico)}">descargar diagnóstico</a>` : " (lo descarga el administrador)"}. Mientras tanto podés cargar la factura a mano.` : ""}</div>`;
+    if (fin) { clearInterval(S.pollBot); if (res.nuevas && res.nuevas.length) { const h = caja.innerHTML; await asRecargar(); if ($("#fpJob")) $("#fpJob").innerHTML = h; } }
+  };
+  pintar().catch(fallo); S.pollBot = setInterval(() => pintar().catch(() => {}), 2500);
+}
+
+function fpFormManual() {
+  const seros = FP.sub === "SEROS";
+  modal(`<h3>Cargar ${seros ? "relevamiento de SEROS" : "factura"} a mano</h3>
+    <p class="suave">${seros ? "Poné un nombre al relevamiento (por ejemplo «SEROS 11/2026»)." : "Datos de la factura global, como figuran en «Seguimiento de Facturas» de EVWEB."} El período sale del mes de la presentación; lo podés cambiar.</p>
+    <form id="fMan" novalidate><div class="rejilla">
+      <label>${seros ? "Nombre del relevamiento" : "Factura (0000-00000000)"}<input name="numero" maxlength="40" autocomplete="off" required ${seros ? "" : `placeholder="0088-00000375"`}></label>
+      <label>Presentación<input type="date" name="presentacion"></label><label>Emisión<input type="date" name="emision"></label><label>Vencimiento<input type="date" name="vencimiento"></label>
+      <label>Total a cobrar<input name="total_cobrar" inputmode="decimal" autocomplete="off" placeholder="265.805.610,33" ${seros ? "" : "required"}></label>
+      <label>Período desde<input type="date" name="periodo_desde"></label><label>Período hasta<input type="date" name="periodo_hasta"></label>
+      <label class="ancha">Composición por profesional
+        <textarea name="composicion" rows="8" required placeholder="Pegá acá las filas copiadas de «Detalles de importes facturado por profesional»"></textarea></label>
+    </div><p class="suave">Columnas, en este orden: Profesional, Matrícula, Responsabilidad fiscal, Exento, Gravado, IVA, Debitado, Total a cobrar. Se pegan tal como se copian de la pantalla o de Excel${seros ? "; para SEROS poné el Bruto en «Total a cobrar» y cero en las demás" : ""}. No pegues «Intervenciones involucradas en la facturación».</p>
+    ${AS_PIE("Cargar")}</form>`);
+  asEnvio($("#fMan"), async d => {
+    const r = await api("/api/factprof/facturas", { json: { ...d, seccion: FP.sub } });
+    cerrarModal(); toast(r.cuadra ? `Se cargó ${r.numero} con ${r.filas} profesionales` : `Se cargó ${r.numero}, pero la suma de la composición (${pesos(r.suma)}) no coincide con el total a cobrar`, !r.cuadra);
+    FP.factura = r.id; FP.sel = new Set(); asRecargar();
+  });
+}
+
+async function fpComposicion() {
+  const d = await api("/api/factprof/facturas/" + FP.factura), f = d.factura, sec = d.seccion, its = d.items, portal = sec.presentacion === "portal";
+  FP.sel = new Set([...FP.sel].filter(id => its.some(i => i.id === id)));
+  const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
+  $("#vista").innerHTML = `<div class="barra"><button class="btn" id="fpVolver">← Volver a ${esc(sec.nombre)}</button>
+      ${its.every(i => i.estado === "Pendiente") ? `<button class="btn peligro" id="fpBorrar">Eliminar esta carga</button>` : ""}</div>
+    <div class="tarjeta"><div class="asCab"><h3>${f.seccion === "SEROS" ? esc(f.numero) : "Factura " + esc(f.numero)}</h3>${f.cuadra ? `<span class="et ok">La composición cuadra</span>` : `<span class="et mal">No cuadra</span>`}</div>
+      <dl class="detalleFila">${dato("Obra social", f.os_nombre)}${dato("Presentación", asFecha(f.presentacion))}${dato("Emisión", asFecha(f.emision))}${dato("Vencimiento", asFecha(f.vencimiento))}
+        ${dato("Período a facturar", asFecha(f.periodo_desde) + " al " + asFecha(f.periodo_hasta))}${dato("Total a cobrar", pesos(f.total_cobrar))}${dato("Suma de la composición", pesos(f.suma))}${dato("Origen", f.origen === "bot" ? "Relevamiento automático" : "Carga manual · " + (f.creado_por || ""))}</dl>
+      ${f.cuadra ? "" : `<div class="aviso">La suma de «Total a cobrar» de la composición no coincide con el total de la factura: diferencia de ${pesos(f.suma - f.total_cobrar)}. Revisala antes de solicitar.</div>`}</div>
+    <div class="barra fpAcc"><label class="enLinea sinMargen"><input type="checkbox" id="fpTodas"> Tildar todas</label>
+      <button class="btn primario" id="fpSol" disabled>Solicitar factura individual</button>
+      ${portal ? `<a class="btn" href="${esc(sec.portal)}" target="_blank" rel="noopener noreferrer">Subir al portal de ${esc(sec.nombre)}</a><button class="btn ok" id="fpLote" disabled>Cargar N.º de lote</button>`
+        : `<button class="btn" id="fpZip" disabled>Descargar ZIP</button><button class="btn ok" id="fpEnv" disabled>Zipear y enviar</button>`}
+      <span class="suave" id="fpCuenta"></span></div>
+    ${tabla([{ k: "sel", t: "", f: i => i.estado === "Completada" || i.total <= 0 ? "" : `<input type="checkbox" data-fsel="${i.id}" aria-label="Tildar ${esc(i.profesional)}" ${FP.sel.has(i.id) ? "checked" : ""}>` },
+      { k: "profesional", t: "Profesional", f: i => esc(i.profesional) + (i.en_padron ? (i.mail_padron ? "" : `<small class="rojo">Sin mail en el padrón</small>`) : `<small class="rojo">No está en el padrón</small>`) },
+      { k: "matricula", t: "Matrícula" }, { k: "resp_fiscal", t: "Resp. fiscal" }, { k: "exento", t: "Exento", num: true, f: i => pesos(i.exento) }, { k: "gravado", t: "Gravado", num: true, f: i => pesos(i.gravado) },
+      { k: "iva", t: "IVA", num: true, f: i => pesos(i.iva) }, { k: "debitado", t: "Debitado", num: true, f: i => pesos(i.debitado) }, { k: "total", t: "Total a cobrar", num: true, f: i => `<b>${pesos(i.total)}</b>` },
+      { k: "tipo", t: "Comprobante", f: i => esc((i.tipo_comp || i.tipo_auto).replace("Factura de crédito electrónica (FCE)", "FCE")) },
+      { k: "estado", t: "Estado", f: i => i.total <= 0 ? `<span class="suave">Sin importe a facturar</span>` : fpEstado(i) + (i.estado === "Solicitada" ? `<small>${asFecha(i.solicitada)}${i.solicitudes > 1 ? " · " + i.solicitudes + " solicitudes" : ""}</small>` : i.presentacion ? `<small>${esc(i.presentacion)}${i.lote ? " · lote " + esc(i.lote) : ""}</small>` : "") }],
+    its, { vacio: "Sin filas.", acciones: i => `${i.estado !== "Completada" ? `<button class="btn mini" data-adj="${i.id}">${i.archivos.length ? "Otro archivo" : "Adjuntar factura"}</button> ` : ""}<button class="btn mini" data-traza="${i.id}">Ver</button>` })}`;
+  $("#fpVolver").onclick = () => { FP.factura = null; asRecargar(); };
+  if ($("#fpBorrar")) $("#fpBorrar").onclick = async () => {
+    if (!await confirmar(`¿Eliminar la carga de ${f.numero}? Solo se puede mientras ninguna fila tenga solicitudes ni comprobantes.`, "Eliminar", "peligro")) return;
+    try { await api("/api/factprof/facturas/" + f.id, { method: "DELETE" }); toast("Carga eliminada"); FP.factura = null; asRecargar(); } catch (e) { fallo(e); }
+  };
+  const sel = () => its.filter(i => FP.sel.has(i.id)), tildables = its.filter(i => i.estado !== "Completada" && i.total > 0);
+  const pintar = () => {
+    const s = sel(), pide = s.filter(i => i.estado === "Pendiente" || i.estado === "Solicitada"), conf = s.filter(i => i.estado === "Confeccionada");
+    $("#fpSol").disabled = !pide.length || pide.length !== s.length;
+    $("#fpSol").textContent = !s.length ? "Solicitar factura individual" : pide.every(i => i.estado === "Solicitada") && pide.length ? `Re-solicitar (${pide.length})` : `Solicitar factura individual (${pide.length})`;
+    ["#fpLote", "#fpZip", "#fpEnv"].forEach(id => { if ($(id)) $(id).disabled = !conf.length || conf.length !== s.length; });
+    $("#fpCuenta").textContent = s.length ? `${s.length} tildadas · ${pesos(s.reduce((a, i) => a + i.total, 0))}` : "Tildá filas para solicitar o presentar.";
+    $("#fpTodas").checked = s.length > 0 && s.length === tildables.length;
+  };
+  $$("[data-fsel]").forEach(c => c.onchange = () => { c.checked ? FP.sel.add(+c.dataset.fsel) : FP.sel.delete(+c.dataset.fsel); pintar(); });
+  $("#fpTodas").onchange = e => { FP.sel = new Set(e.target.checked ? tildables.map(i => i.id) : []); $$("[data-fsel]").forEach(c => c.checked = e.target.checked); pintar(); };
+  $("#fpSol").onclick = () => fpFormSolicitar(sel(), f, sec, d.tope_fce);
+  if ($("#fpLote")) $("#fpLote").onclick = () => fpFormLote(sel(), sec);
+  if ($("#fpEnv")) $("#fpEnv").onclick = () => fpFormEnviar(sel(), sec);
+  if ($("#fpZip")) $("#fpZip").onclick = async () => {
+    try {
+      const r = await fetch("/api/factprof/zip", { method: "POST", headers: { "X-Requested-With": "app", "Content-Type": "application/json" }, body: JSON.stringify({ ids: sel().map(i => i.id) }) });
+      if (!r.ok) throw new Error((await r.json()).detail || "No se pudo armar el ZIP.");
+      const a = document.createElement("a"); a.href = URL.createObjectURL(await r.blob()); a.download = `comprobantes_${f.seccion}.zip`; a.click(); URL.revokeObjectURL(a.href);
+    } catch (e) { fallo(e); }
+  };
+  $$("[data-adj]").forEach(b => b.onclick = () => fpFormAdjuntar(its.find(i => i.id === +b.dataset.adj)));
+  $$("[data-traza]").forEach(b => b.onclick = () => fpTraza(+b.dataset.traza));
+  $$("#vista tbody tr").forEach(tr => tr.ondblclick = () => fpTraza(+tr.dataset.id));
+  pintar();
+}
+
+function fpFormSolicitar(items, f, sec, tope) {
+  const sinMail = items.filter(i => !i.mail_padron), otra = items.every(i => i.estado === "Solicitada");
+  modal(`<h3>${otra ? "Re-solicitar" : "Solicitar"} factura individual · ${items.length} ${items.length === 1 ? "profesional" : "profesionales"}</h3>
+    <p class="suave">A cada profesional le llega un mail con el comprobante a emitir en ARCA (destinatario ${esc(sec.razon_social || sec.nombre)}, CUIT ${esc(sec.cuit || "—")}), sus importes, el concepto y el botón «Responder y adjuntar factura». Tiene 2 días hábiles.</p>
+    ${sinMail.length ? `<div class="aviso">${sinMail.length} no ${sinMail.length === 1 ? "tiene" : "tienen"} mail válido en el Padrón de profesionales y no se ${sinMail.length === 1 ? "va" : "van"} a solicitar: ${esc(sinMail.map(i => i.profesional).slice(0, 6).join("; "))}${sinMail.length > 6 ? "…" : ""}. Cargales el mail en Atención al socio → Padrón, o adjuntá vos la factura.</div>` : ""}
+    <form id="fSol" novalidate><label>Tipo de comprobante<select name="tipo"><option value="">Automático: ${sec.fce ? `FCE si el total llega a ${pesos(tope)}; si no, factura electrónica` : "factura electrónica"}</option>${FP_TIPOS.map(t => `<option>${esc(t)}</option>`).join("")}</select></label>
+    ${AS_PIE(otra ? "Re-solicitar" : "Enviar solicitudes")}</form>`);
+  asEnvio($("#fSol"), async d => {
+    const r = await api("/api/factprof/solicitar", { json: { ids: items.map(i => i.id), tipo: d.tipo } });
+    cerrarModal(); FP.sel = new Set();
+    toast(`${r.solicitadas} ${r.solicitadas === 1 ? "solicitud enviada" : "solicitudes enviadas"}${r.sin_mail.length ? ` · ${r.sin_mail.length} sin mail en el padrón` : ""}`, !r.solicitadas); asRecargar();
+  });
+}
+
+function fpFormAdjuntar(i) {
+  modal(`<h3>Adjuntar factura · ${esc(i.profesional)}</h3>
+    <p class="suave">Para cuando la factura llega por otra vía (mail externo, en mano). La fila pasa a Confeccionada. PDF, PNG o JPG de hasta 5 MB.</p>
+    <form id="fAdj" novalidate><label>Comprobante<input type="file" name="archivo" accept=".pdf,.png,.jpg,.jpeg" required></label>${AS_PIE("Adjuntar")}</form>`);
+  $("#fAdj").onsubmit = async e => {
+    e.preventDefault(); const a = e.target.archivo.files[0];
+    if (!a) return void ($("#asErr").textContent = "Elegí el archivo de la factura.");
+    if (!/\.(pdf|png|jpe?g)$/i.test(a.name)) return void ($("#asErr").textContent = "El comprobante debe ser un archivo PDF, PNG o JPG.");
+    if (a.size > 5 * 1024 * 1024) return void ($("#asErr").textContent = "El archivo supera los 5 MB.");
+    const fd = new FormData(); fd.append("archivo", a);
+    try { await api(`/api/factprof/items/${i.id}/comprobante`, { method: "POST", body: fd }); cerrarModal(); toast("Factura adjuntada: la fila quedó Confeccionada"); asRecargar(); } catch (err) { $("#asErr").textContent = err.message; }
+  };
+}
+
+function fpFormLote(items, sec) {
+  modal(`<h3>Cargar N.º de lote · ${items.length} ${items.length === 1 ? "comprobante" : "comprobantes"}</h3>
+    <p class="suave">Después de subir los comprobantes al portal de ${esc(sec.nombre)}, cargá el número de lote que te dio. Recién ahí las filas quedan Completadas (100%).</p>
+    <form id="fLote" novalidate><label>Número de lote de ${esc(sec.nombre)}<input name="lote" maxlength="40" autocomplete="off" required></label>${AS_PIE("Completar")}</form>`);
+  asEnvio($("#fLote"), async d => {
+    if (d.lote.trim().length < 2) throw new Error("Cargá el número de lote.");
+    const r = await api("/api/factprof/presentar/lote", { json: { ids: items.map(i => i.id), lote: d.lote.trim() } });
+    cerrarModal(); FP.sel = new Set(); toast(`Presentación ${r.codigo}: ${r.cantidad} completadas con el lote ${r.lote}`); asRecargar();
+  });
+}
+
+function fpFormEnviar(items, sec) {
+  const mails = sec.mails ? sec.mails.split(",").map(m => m.trim()).filter(Boolean) : [];
+  modal(`<h3>Zipear y enviar · ${items.length} ${items.length === 1 ? "comprobante" : "comprobantes"}</h3>
+    <p class="suave">Se arma un ZIP con los comprobantes tildados (${pesos(items.reduce((a, i) => a + i.total, 0))}), se envía a los mails que elijas y se genera el código de presentación. Las filas quedan Completadas (100%).</p>
+    ${mails.length ? `<form id="fEnv" novalidate><fieldset class="asEnv"><legend>Enviar a</legend>${mails.map(m => `<label class="enLinea"><input type="checkbox" name="d" value="${esc(m)}"> ${esc(m)}</label>`).join("")}</fieldset>${AS_PIE("Enviar presentación")}</form>`
+      : `<div class="aviso">No hay mails de destino cargados para ${esc(sec.nombre)}. Cargalos en Configuración.</div><div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`}`);
+  if (!mails.length) return;
+  asEnvio($("#fEnv"), async () => {
+    const destinos = $$("#fEnv [name=d]:checked").map(c => c.value);
+    if (!destinos.length) throw new Error("Elegí al menos un mail de destino.");
+    const r = await api("/api/factprof/presentar/mail", { json: { ids: items.map(i => i.id), destinos } });
+    cerrarModal(); FP.sel = new Set(); toast(`Presentación ${r.codigo} enviada: ${r.cantidad} completadas`); asRecargar();
+  });
+}
+
+async function fpTraza(id) {
+  const d = await api("/api/factprof/items/" + id), i = d.item;
+  const dato = (r, v) => `<div><dt>${esc(r)}</dt><dd>${esc(v || "—")}</dd></div>`;
+  modal(`<div class="asCab"><h3>${esc(i.profesional)}</h3>${fpEstado(i)}</div>
+    <dl class="detalleFila">${dato("Matrícula", i.matricula)}${dato(i.seccion === "SEROS" ? "Relevamiento" : "Factura global", i.numero)}${dato("Total a cobrar", pesos(i.total))}${dato("Comprobante pedido", i.tipo_comp)}
+      ${dato("Mail de la solicitud", i.mail)}${dato("Solicitada", asFecha(i.solicitada) + (i.solicitudes > 1 ? ` · ${i.solicitudes} veces` : ""))}${dato("Confeccionada", asFecha(i.confeccionada) + (i.origen_comp ? (i.origen_comp === "mail" ? " · por el profesional" : " · por el analista") : ""))}${dato("Completada", asFecha(i.completada) + (i.lote ? " · lote " + i.lote : ""))}</dl>
+    <h3>Comprobantes</h3>${d.archivos.length ? `<ul class="fpArch">${d.archivos.map(a => `<li><a href="/api/factprof/archivos/${a.id}" download>${ICO_CLIP}${esc(a.nombre)}</a> <span class="suave">${asTam(a.bytes)} · ${asFecha(a.fecha)} · ${a.origen === "mail" ? "enviado por el profesional" : "cargado por el analista"}</span></li>`).join("")}</ul>` : `<p class="suave">Todavía no hay comprobantes.</p>`}
+    <h3>Trazabilidad</h3><ul class="asLista">${d.eventos.map(e => `<li><span>${asFecha(e.fecha)} · ${esc(e.usuario)}</span><p><b>${esc(e.tipo)}</b>${e.detalle ? " · " + esc(e.detalle) : ""}</p></li>`).join("")}</ul>
+    <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
+}
+
+VISTAS.fp_present = async () => {
+  $("#subtitulo").textContent = "Cada envío a una obra social, con su código interno.";
+  await fpCfg();
+  const r = await api("/api/factprof/presentaciones");
+  $("#vista").innerHTML = tabla([{ k: "codigo", t: "Código" }, { k: "seccion", t: "Obra social", f: p => esc(FP.cfg.secciones[p.seccion].nombre) }, { k: "fecha", t: "Fecha", f: p => asFecha(p.fecha) }, { k: "usuario", t: "Presentó" },
+    { k: "cantidad", t: "Comprobantes", num: true }, { k: "total", t: "Total", num: true, f: p => pesos(p.total) }, { k: "destino", t: "Destino", f: p => esc(p.lote ? "Portal · lote " + p.lote : p.destino) },
+    { k: "mail_estado", t: "Mail", f: p => p.lote ? "—" : p.mail_estado === "enviado" ? `<span class="et ok">Enviado</span>` : p.mail_estado === "enviando" ? `<span class="et info">Enviando</span>` : `<span class="et mal">No salió</span>` }],
+  r.filas, { vacio: "Todavía no hay presentaciones." });
+};
+
+VISTAS.fp_config = async () => {
+  $("#subtitulo").textContent = "Datos que van en el mail de solicitud y destinos de las presentaciones.";
+  const c = await fpCfg();
+  const adm = S.me.rol === "admin";
+  $("#vista").innerHTML = `<div class="tarjeta"><h3>Actualización diaria desde EVWEB</h3>
+      <p class="suave">Con un usuario de EVWEB guardado, todos los días el sistema busca las facturas emitidas en el mes de MEDIFE, SWISS MEDICAL y OSDE y agrega las nuevas con su composición. La contraseña se guarda cifrada y no se muestra a nadie.</p>
+      ${c.evweb.pausa ? `<div class="aviso">En pausa: ${esc(c.evweb.pausa)}</div>` : ""}
+      <p>${c.evweb.usuario ? `<span class="et ok">Activa</span> Usuario guardado: <b>${esc(c.evweb.usuario)}</b>` : `<span class="et avi">No activa</span> No hay usuario guardado.`}</p>
+      ${Object.entries(c.auto).map(([k, a]) => `<p class="suave"><b>${esc(c.secciones[k].nombre)}:</b> ${a.fecha ? `${asFecha(a.fecha.slice(0, 10))} ${esc(a.fecha.slice(11, 16))} (${esc(a.modo)}) · ${esc(a.texto)}` : "todavía no se actualizó"}</p>`).join("")}
+      ${adm ? `<form id="fEv" class="asEnLinea" novalidate><label>Usuario de EVWEB<input name="usuario" autocomplete="off" maxlength="80" value="${esc(c.evweb.usuario)}" required></label>
+        <label>Contraseña de EVWEB<input type="password" name="clave" autocomplete="new-password" maxlength="200" required></label><button class="btn primario">Guardar y activar</button>
+        ${c.evweb.usuario ? `<button type="button" class="btn peligro" id="fEvB">Desactivar y borrar</button>` : ""}<p class="error" role="alert"></p></form>` : `<p class="suave">La activa o desactiva el administrador.</p>`}</div>
+    <div class="tarjeta"><h3>Factura de crédito electrónica (FCE)</h3>
+      <p class="suave">Para MEDIFE, SWISS MEDICAL y OSDE se pide FCE cuando el total a emitir llega a este monto; por debajo, factura electrónica. SEROS siempre pide factura electrónica. El monto se actualiza en abril de cada año.</p>
+      <form id="fTope" class="asEnLinea"><label>Monto a partir del cual corresponde FCE<input name="tope_fce" inputmode="decimal" value="${esc(Number(c.tope_fce).toLocaleString("es-AR", { minimumFractionDigits: 2 }))}" required></label><button class="btn primario">Guardar</button></form></div>
+    ${Object.entries(c.secciones).map(([k, s]) => `<div class="tarjeta"><h3>${esc(s.nombre)}</h3>
+      <p class="suave">${s.codigo ? `Código en EVWEB: ${esc(s.codigo)} · ` : ""}Se presenta ${s.presentacion === "portal" ? "por el portal, con número de lote" : "enviando el ZIP por mail"}.</p>
+      <form data-sec="${k}" class="fpSec" novalidate><div class="rejilla">
+        <label>CUIT<input name="cuit" maxlength="13" inputmode="numeric" value="${esc(s.cuit)}"></label><label>Condición fiscal<input name="cond_fiscal" maxlength="80" value="${esc(s.cond_fiscal)}" placeholder="Responsable inscripto"></label>
+        <label class="ancha">Razón social<input name="razon_social" maxlength="160" value="${esc(s.razon_social)}"></label>
+        ${s.presentacion === "mail" ? `<label class="ancha">Mails de destino de las presentaciones (separados por coma)<input name="mails" maxlength="600" value="${esc(s.mails)}"></label>` : ""}
+      </div><p class="error" role="alert"></p><button class="btn primario">Guardar ${esc(s.nombre)}</button></form></div>`).join("")}`;
+  if ($("#fEv")) $("#fEv").onsubmit = async e => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(e.target));
+    try { await api("/api/factprof/evweb", { method: "PUT", json: d }); toast("Actualización diaria activada"); asRecargar(); } catch (err) { e.target.querySelector(".error").textContent = err.message; }
+  };
+  if ($("#fEvB")) $("#fEvB").onclick = async () => { await api("/api/factprof/evweb", { method: "DELETE" }); toast("Usuario de EVWEB borrado"); asRecargar(); };
+  asEnvio($("#fTope"), async d => { await api("/api/factprof/config", { method: "PUT", json: { tope_fce: d.tope_fce } }); toast("Monto de FCE guardado"); asRecargar(); });
+  $$("form.fpSec").forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); const d = Object.fromEntries(new FormData(f));
+    try { await api("/api/factprof/config", { method: "PUT", json: { ...d, seccion: f.dataset.sec } }); toast("Datos guardados"); asRecargar(); } catch (err) { f.querySelector(".error").textContent = err.message; }
+  });
+};

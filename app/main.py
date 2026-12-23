@@ -18,7 +18,7 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import arca, archivo, atencion, db, financiadores, logic, seguridad, smg
+from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, smg
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -50,6 +50,8 @@ def _inicio():
     logic.completar_clasificacion()
     seguridad.iniciar_backups()
     atencion.iniciar()
+    factprof.preparar()
+    threading.Thread(target=_fp_auto_bucle, daemon=True).start()
 
 
 @app.exception_handler(ValueError)
@@ -158,7 +160,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "22/12/2026 · 20"
+VERSION = "23/12/2026 · 24"
 
 
 @app.get("/api/health")
@@ -1874,6 +1876,294 @@ def as_profesional_arca(pid: int, u=Gestor):
 @app.post("/api/atencion/tickets/{tid}/novedades/leer")
 def as_novedades_leer(tid: int, u=Gestor):
     return atencion.novedades_leidas(tid, u["usuario"])
+
+
+# ───────────────────────── Facturación a profesionales ─────────────────────────
+# La usan el administrador y los operadores de facturación (el operador de Atención al socio no entra: lo corta usuario_actual).
+
+@app.get("/api/factprof/config")
+def fp_config(u=Auth):
+    return factprof.config()
+
+
+@app.put("/api/factprof/config")
+async def fp_config_guardar(request: Request, u=Auth):
+    r = factprof.guardar_config(await request.json())
+    A(u, "factprof.config", None, "config", None, **r)
+    return factprof.config()
+
+
+@app.get("/api/factprof/resumen")
+def fp_resumen(u=Auth):
+    return factprof.resumen()
+
+
+@app.get("/api/factprof/facturas")
+def fp_facturas(seccion: str, u=Auth):
+    return {"filas": factprof.listar_facturas(seccion)}
+
+
+@app.post("/api/factprof/facturas")
+async def fp_factura_alta(request: Request, u=Auth):
+    d = await request.json()
+    r = factprof.guardar_factura(d.get("seccion"), d, factprof.leer_composicion(d.get("composicion")), u["usuario"])
+    if r["duplicada"]:
+        raise ValueError(f"La factura {r['numero']} ya está cargada en esa sección.")
+    A(u, "factprof.factura.alta", None, "factura", r["numero"], seccion=str(d.get("seccion")), filas=r["filas"], total=r["total_cobrar"], cuadra=r["cuadra"])
+    return r
+
+
+@app.get("/api/factprof/facturas/{fid}")
+def fp_factura(fid: int, u=Auth):
+    return factprof.detalle_factura(fid)
+
+
+@app.delete("/api/factprof/facturas/{fid}")
+def fp_factura_baja(fid: int, u=Auth):
+    r = factprof.eliminar_factura(fid, u["usuario"])
+    A(u, "factprof.factura.eliminar", None, "factura", r["numero"], seccion=r["seccion"])
+    return r
+
+
+def _run_relevar(jid, seccion, usuario, clave, quien, mes="", automatica=False):
+    job = JOBS[jid]
+    mes = mes or f"{datetime.now():%Y-%m}"
+
+    def prog(texto, pct):
+        job["progreso"] = (texto, float(pct))
+        job["log"].append(f"{datetime.now():%H:%M:%S} {texto}")
+
+    try:
+        with _bot_lock:   # una sola sesión de EVWEB a la vez
+            ya = {f["numero"] for f in factprof.listar_facturas(seccion)}
+            res = evweb_facturas.relevar(usuario, clave, factprof.SECCIONES[seccion]["claves"], ya, prog, factprof.DIR_DIAG, HEADLESS,
+                                         codigo=factprof.SECCIONES[seccion]["codigo"], mes=mes)
+        nuevas, no_cuadran = [], []
+        for f in res["facturas"]:
+            filas = [{"profesional": x["profesional"][:160], "matricula": x["matricula"].upper()[:20], "resp_fiscal": x["resp_fiscal"][:80],
+                      **{k: factprof.importe(x[k]) for k in ("exento", "gravado", "iva", "debitado", "total")}} for x in f["filas"]]
+            try:
+                g = factprof.guardar_factura(seccion, f, filas, quien["usuario"], "bot")
+            except ValueError as e:      # una factura que no se puede guardar no frena a las demás
+                res["avisos"].append(f"Factura {f.get('numero')}: {e}")
+                continue
+            if not g["duplicada"]:
+                nuevas.append(g["numero"])
+                if not g["cuadra"]:
+                    no_cuadran.append(g["numero"])
+        job["avisos"] = res["avisos"] + ([f"La suma de la composición no coincide con el total a cobrar en: {', '.join(no_cuadran)}"] if no_cuadran else [])
+        job["resultado"] = {"nuevas": nuevas, "diagnostico": res["diagnostico"]}
+        auditar(quien["usuario"], quien["ip"], "factprof.relevar_fin", None, "seccion", seccion,
+                {"nuevas": nuevas, "error": res["error"], "avisos": job["avisos"], "diagnostico": res["diagnostico"]})
+        if res["error"]:
+            job["error"], job["estado"] = res["error"], "error"
+        else:
+            job["estado"] = "listo"
+            prog("Relevamiento finalizado", 1.0)
+        factprof.registrar_auto(seccion, ("No terminó: " + res["error"]) if res["error"] else
+                                (f"Facturas nuevas: {', '.join(nuevas)}" if nuevas else "Sin facturas nuevas"), automatica)
+        if automatica and res["error"] and "Login fallido" in res["error"]:      # no insiste con una contraseña que EVWEB rechaza
+            factprof.pausar_auto("EVWEB rechazó el usuario o la contraseña guardados. Volvé a cargarlos en Configuración.")
+    except Exception as e:
+        factprof.registrar_auto(seccion, f"No terminó: {e}", automatica)
+        job["error"] = f"{e}"
+        job["log"].append(traceback.format_exc())
+        auditar(quien["usuario"], quien["ip"], "factprof.relevar_error", None, "seccion", seccion, {"error": str(e)})
+        job["estado"] = "error"
+
+
+@app.post("/api/factprof/relevar")
+async def fp_relevar(request: Request, u=Auth):
+    d = await request.json()
+    seccion = factprof._sec(d.get("seccion"))
+    if seccion == "SEROS":
+        raise ValueError("SEROS no se releva desde EVWEB: cargá la composición a mano.")
+    mes = str(d.get("mes") or "")
+    if mes and not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", mes):
+        raise ValueError("El mes no es válido.")
+    if not d.get("usuario") and not d.get("clave"):
+        guardadas = factprof.credenciales_evweb()
+        if guardadas:
+            d["usuario"], d["clave"] = guardadas
+    if not d.get("usuario") or not d.get("clave"):
+        raise ValueError("Ingresá usuario y contraseña de EVWEB.")
+    if any(j["estado"] == "corriendo" for j in JOBS.values()):
+        raise ValueError("Ya hay una extracción o un relevamiento en curso. Esperá a que termine.")
+    jid = uuid.uuid4().hex
+    JOBS[jid] = {"id": jid, "os": "FP:" + seccion, "estado": "corriendo", "progreso": ("Iniciando…", 0.02), "log": [], "avisos": [], "error": None,
+                 "resultado": None, "tramos": []}
+    A(u, "factprof.relevar_inicio", None, "seccion", seccion, usuario_evweb=str(d["usuario"])[:60])
+    threading.Thread(target=_run_relevar, args=(jid, seccion, str(d["usuario"]), str(d["clave"]), u, mes), daemon=True).start()
+    return {"job": jid}
+
+
+@app.put("/api/factprof/evweb")
+async def fp_evweb_guardar(request: Request, u=Admin):
+    d = await request.json()
+    r = factprof.guardar_evweb(d.get("usuario"), d.get("clave"))
+    A(u, "factprof.evweb.guardar", None, "config", None, usuario_evweb=r["usuario"])      # la contraseña no va a la auditoría
+    return factprof.config()
+
+
+@app.delete("/api/factprof/evweb")
+def fp_evweb_borrar(u=Admin):
+    factprof.borrar_evweb()
+    A(u, "factprof.evweb.borrar", None, "config", None)
+    return factprof.config()
+
+
+FP_AUTO_HORA = int(os.environ.get("FP_AUTO_HORA", "7"))
+FP_AUTO_CADA = int(os.environ.get("FP_AUTO_CADA", "300"))
+
+
+def _fp_auto_una_vez():
+    """Releva las tres obras sociales con el usuario guardado. Devuelve False si no correspondía o no pudo empezar."""
+    cred = factprof.credenciales_evweb()
+    if not cred or factprof.config()["evweb"]["pausa"] or factprof.auto_hecha_hoy():
+        return False
+    if any(j["estado"] == "corriendo" for j in JOBS.values()):
+        return False                 # hay otra extracción: se reintenta en la próxima vuelta
+    factprof.marcar_auto_hoy()
+    quien = {"usuario": "automático", "ip": ""}
+    for seccion in factprof.AUTOMATICAS:
+        if factprof.config()["evweb"]["pausa"]:
+            break
+        jid = uuid.uuid4().hex
+        JOBS[jid] = {"id": jid, "os": "FP:" + seccion, "estado": "corriendo", "progreso": ("Iniciando…", 0.02), "log": [], "avisos": [], "error": None,
+                     "resultado": None, "tramos": []}
+        auditar("automático", "", "factprof.relevar_inicio", None, "seccion", seccion, {"automatica": True})
+        _run_relevar(jid, seccion, cred[0], cred[1], quien, "", True)
+    return True
+
+
+def _fp_auto_bucle():
+    while True:
+        time.sleep(FP_AUTO_CADA)
+        try:
+            if datetime.now().hour >= FP_AUTO_HORA:
+                _fp_auto_una_vez()
+        except Exception:
+            traceback.print_exc()
+
+
+@app.get("/api/factprof/job")
+def fp_job(id: str, u=Auth):
+    job = JOBS.get(id)
+    if not job or not job["os"].startswith("FP:"):
+        return {"job": None}
+    return {"job": {k: job[k] for k in ("id", "estado", "progreso", "avisos", "error", "resultado")}}
+
+
+@app.get("/api/factprof/diagnostico/{nombre}")
+def fp_diagnostico(nombre: str, u=Admin):
+    """Lo que encontró el relevamiento cuando la pantalla de EVWEB no era la esperada. Solo el administrador: trae datos de la pantalla."""
+    if not re.match(r"^(lista|detalle|error)-\d{8}-\d{6}\.html$", nombre):
+        raise HTTPException(404, "Archivo inexistente.")
+    ruta = os.path.join(factprof.DIR_DIAG, nombre)
+    if not os.path.isfile(ruta):
+        raise HTTPException(404, "Archivo inexistente.")
+    A(u, "factprof.diagnostico.descargar", None, "archivo", nombre)
+    return FileResponse(ruta, media_type="application/octet-stream", filename=nombre, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/factprof/items/{iid}")
+def fp_item(iid: int, u=Auth):
+    return factprof.trazabilidad(iid)
+
+
+@app.post("/api/factprof/solicitar")
+async def fp_solicitar(request: Request, u=Auth):
+    d = await request.json()
+    r = factprof.solicitar(d.get("ids"), str(d.get("tipo") or ""), u["usuario"], os.environ.get("APP_URL") or str(request.base_url))
+    A(u, "factprof.solicitar", None, "items", None, solicitadas=r["solicitadas"], sin_mail=len(r["sin_mail"]), tipo=str(d.get("tipo") or "automático"))
+    return r
+
+
+async def _un_comprobante(request: Request):
+    try:
+        largo = int(request.headers.get("content-length", ""))
+    except ValueError:
+        raise HTTPException(411, "Falta el tamaño del envío.") from None
+    if largo > factprof.MAX_COMP + 1024 * 1024:
+        raise HTTPException(413, "El archivo supera los 5 MB.")
+    form = await request.form(max_files=2, max_fields=4)
+    a = form.get("archivo")
+    if not hasattr(a, "filename") or not a.filename:
+        raise ValueError("Adjuntá la factura: es obligatoria.")
+    return a.filename, await a.read(factprof.MAX_COMP + 1)
+
+
+@app.post("/api/factprof/items/{iid}/comprobante")
+async def fp_comprobante(iid: int, request: Request, u=Auth):
+    nombre, contenido = await _un_comprobante(request)
+    r = factprof.adjuntar_analista(iid, nombre, contenido, u["usuario"])
+    A(u, "factprof.comprobante.cargar", None, "item", f"{r['numero']} · {r['matricula']}", archivo=r["archivo"])
+    return r
+
+
+@app.get("/api/factprof/archivos/{aid}")
+def fp_archivo(aid: int, u=Auth):
+    ruta, nombre, matricula = factprof.ruta_archivo(aid)
+    A(u, "factprof.comprobante.descargar", None, "archivo", str(aid), nombre=nombre, matricula=matricula)
+    return FileResponse(ruta, media_type="application/octet-stream", filename=nombre, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+
+@app.post("/api/factprof/zip")
+async def fp_zip(request: Request, u=Auth):
+    ids = (await request.json()).get("ids") or []
+    contenido = factprof.zip_de(ids)
+    A(u, "factprof.zip.descargar", None, "items", None, cantidad=len(ids))
+    return Response(contenido, media_type="application/zip", headers={"Content-Disposition": 'attachment; filename="comprobantes.zip"', "Cache-Control": "no-store"})
+
+
+@app.post("/api/factprof/presentar/mail")
+async def fp_presentar_mail(request: Request, u=Auth):
+    d = await request.json()
+    r = factprof.presentar_mail(d.get("ids"), d.get("destinos"), u["usuario"])
+    A(u, "factprof.presentar", None, "presentacion", r["codigo"], seccion=r["seccion"], cantidad=r["cantidad"], destinos=r["destinos"])
+    return r
+
+
+@app.post("/api/factprof/presentar/lote")
+async def fp_presentar_lote(request: Request, u=Auth):
+    d = await request.json()
+    r = factprof.presentar_lote(d.get("ids"), d.get("lote"), u["usuario"])
+    A(u, "factprof.presentar", None, "presentacion", r["codigo"], seccion=r["seccion"], cantidad=r["cantidad"], lote=r["lote"])
+    return r
+
+
+@app.get("/api/factprof/presentaciones")
+def fp_presentaciones(u=Auth):
+    return {"filas": factprof.listar_presentaciones()}
+
+
+# Respuesta del profesional con su factura: pública, con el enlace del mail de solicitud. No usa sesión.
+@app.get("/api/factura/{token}")
+def factura_ver(token: str, request: Request):
+    _freno_encuesta(request)
+    r = factprof.respuesta_info(token)
+    if not r:
+        raise HTTPException(404, "El enlace no es válido.")
+    return r
+
+
+@app.post("/api/factura/{token}")
+async def factura_enviar(token: str, request: Request):
+    _freno_encuesta(request)
+    if request.headers.get("x-requested-with") != "app":
+        raise HTTPException(403, "Solicitud no permitida.")
+    if not factprof.respuesta_info(token):      # sin un enlace válido no se reciben archivos
+        raise HTTPException(404, "El enlace no es válido.")
+    nombre, contenido = await _un_comprobante(request)
+    r = factprof.respuesta_registrar(token, nombre, contenido)
+    auditar(r["profesional"], _ip(request), "factprof.comprobante.recibido", entidad="item", entidad_id=f"{r['numero']} · {r['matricula']}", detalle={"archivo": r["archivo"]})
+    return {"ok": True}
+
+
+@app.get("/factura/{token}")
+def factura_pagina(token: str):
+    with open(os.path.join(STATIC, "factura.html"), "rb") as f:
+        return Response(f.read(), media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-store"})
 
 
 # Respuesta del área derivada: pública, con el enlace del mail de derivación. No usa sesión.

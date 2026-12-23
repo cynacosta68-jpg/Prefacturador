@@ -430,3 +430,10 @@ td small{display:block;color:var(--suave)}
 .asLinea .relleno{fill:#2f4a6d;opacity:.07;stroke:none}
 .asLinea.reclamos .relleno{fill:#a33a3a}
 .asLinea .valor{font-size:12px;font-weight:600;fill:#1f2733}
+
+/* Facturación a profesionales */
+.fpAv{display:inline-flex;align-items:center;gap:8px;min-width:110px}.fpAv progress{width:70px;height:6px}.fpAv b{font-weight:600;font-variant-numeric:tabular-nums}
+.fpAcc{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}
+small.rojo{color:var(--mal)}
+.fpArch{list-style:none;margin:0 0 6px;padding:0}.fpArch li{padding:5px 0}.fpArch a{display:inline-flex;align-items:center;gap:5px;font-weight:600;color:var(--navy)}
+.aviso progress{vertical-align:middle;width:120px;margin-right:8px}

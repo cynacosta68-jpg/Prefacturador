@@ -163,14 +163,18 @@ async function iniciar() {
       <span class="datos"><span><b>${miles(tot.p)}</b>en pre-facturación</span><span><b>${miles(tot.f)}</b>en facturación</span></span></button>` : "")
     + `<button data-menu="atencion"><strong>Atención al socio</strong><small>Consultas, reclamos, avisos y devoluciones${S.me.atencion_gestiona ? "" : " · solo consulta"}</small>
       <span class="datos" id="menuAS"><span><b>—</b>tickets abiertos</span><span><b>—</b>vencidos</span></span></button>
+    ${factura ? `<button data-menu="factprof"><strong>Facturación a profesionales</strong><small>Facturas individuales que exigen MEDIFE, SWISS MEDICAL, OSDE y SEROS</small>
+      <span class="datos" id="menuFP"><span><b>—</b>por conseguir</span><span><b>—</b>para presentar</span></span></button>` : ""}
     <button data-menu="tareas" class="proximamente" aria-disabled="true"><strong>Seguimiento de tareas</strong><small>Tareas del equipo de administración</small>
       <span class="datos"><span class="prox">Próximamente…</span></span></button>`;
   $$("#tarjetasMenu button").forEach(b => b.onclick = () => {
     if (b.dataset.menu === "prefact") { S.inicioVista = "prefact"; iniciar(); }
     else if (b.dataset.menu === "atencion") abrir(null, "as_panel");
+    else if (b.dataset.menu === "factprof") { FP.factura = null; abrir(null, "fp_relevar"); }
     else toast("Seguimiento de tareas: próximamente…");
   });
   api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span><span><b>${miles(p.novedades.length)}</b>novedades</span>`; }).catch(() => {});
+  if (factura) api("/api/factprof/resumen").then(p => { const m = $("#menuFP"); if (m) m.innerHTML = `<span><b>${miles(p.pendientes)}</b>por conseguir</span><span><b>${miles(p.confeccionadas)}</b>para presentar</span><span><b>${miles(p.vencidas)}</b>sin respuesta</span>`; }).catch(() => {});
   $("#tarjetasOS").innerHTML = Object.keys(NOMBRES).filter(k => S.me.obras[k]).map(k => {
     const r = S.me.resumen[k];
     return `<button data-os="${k}"><strong>${NOMBRES[k]}</strong><small>${esc(S.me.obras[k].nombre)}</small>
@@ -187,15 +191,16 @@ const GLOBALES = { financiadores: "Portal de presentación", auditoria: "Auditor
 const globalesVisibles = () => S.sec === "financiadores" ? [["financiadores", GLOBALES.financiadores]]
   : Object.entries(GLOBALES).filter(([id]) => id !== "financiadores" && S.me && S.me.rol === "admin");
 const esAtencion = sec => String(sec).startsWith("as_");
+const esFP = sec => String(sec).startsWith("fp_");
 
 function abrir(os, sec) {
   S.os = os;
-  S.modo = esAtencion(sec) ? "atencion" : null;
+  S.modo = esAtencion(sec) ? "atencion" : esFP(sec) ? "factprof" : null;
   S.sec = sec;
   S.inicioVista = os || sec === "financiadores" ? "prefact" : "menu";
   pantalla("app");
   $("#quien2").textContent = S.me.usuario;
-  $("#osLateral").textContent = os ? NOMBRES[os] : S.modo ? "Atención al socio" : (sec === "financiadores" ? "Portal de presentación" : "Administración");
+  $("#osLateral").textContent = os ? NOMBRES[os] : S.modo === "factprof" ? "Facturación a profesionales" : S.modo ? "Atención al socio" : (sec === "financiadores" ? "Portal de presentación" : "Administración");
   $("#osActual").classList.toggle("oculto", !os);
   ir(sec);
 }
@@ -203,6 +208,8 @@ function abrir(os, sec) {
 async function contadores() {
   if (S.modo === "atencion") {
     $("#nav").innerHTML = asVisibles().map(([id, n]) => `<button data-sec="${id}" class="${id === S.sec ? "activo" : ""}">${n}</button>`).join("");
+  } else if (S.modo === "factprof") {
+    $("#nav").innerHTML = FP_SECCIONES.map(([id, n]) => `<button data-sec="${id}" class="${id === S.sec ? "activo" : ""}">${n}</button>`).join("");
   } else if (!S.os) {
     $("#nav").innerHTML = globalesVisibles().map(([id, n]) => `<button data-sec="${id}" class="${id === S.sec ? "activo" : ""}">${n}</button>`).join("");
   } else {
@@ -216,12 +223,13 @@ async function contadores() {
 
 function ir(sec) {
   if (S.modo === "atencion") { if (!asVisibles().some(([id]) => id === sec)) sec = "as_panel"; }
+  else if (S.modo === "factprof") { if (!FP_SECCIONES.some(([id]) => id === sec)) sec = "fp_relevar"; }
   else if (S.os ? !SECCIONES.some(s => s[0] === sec) : !(sec in GLOBALES && (sec === "financiadores" || S.me.rol === "admin"))) sec = S.os ? "padron" : "financiadores";
   S.sec = sec;
   S.sel = new Set(); S.pagina = 0; S.filtros = {};
   clearInterval(S.pollBot);
   if (S.os) $("#osActual").textContent = S.me.obras[S.os].nombre;
-  $("#titulo").textContent = S.modo === "atencion" ? AS_SECCIONES.find(s => s[0] === sec)[1] : S.os ? SECCIONES.find(s => s[0] === sec)[1] : GLOBALES[sec];
+  $("#titulo").textContent = S.modo === "factprof" ? FP_SECCIONES.find(s => s[0] === sec)[1] : S.modo === "atencion" ? AS_SECCIONES.find(s => s[0] === sec)[1] : S.os ? SECCIONES.find(s => s[0] === sec)[1] : GLOBALES[sec];
   $("#subtitulo").textContent = "";
   $("#vista").innerHTML = `<div class="cargando" role="status"><span class="girando" aria-hidden="true"></span>Cargando</div>`;
   contadores();
