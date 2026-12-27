@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
-from . import comprobante_pdf, factprof_nc
+from . import comprobante_pdf, factprof_nc, tareas
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -53,12 +53,18 @@ def _inicio():
     atencion.iniciar()
     factprof.preparar()
     factprof_nc.preparar()
+    tareas.iniciar()
     threading.Thread(target=_fp_auto_bucle, daemon=True).start()
 
 
 @app.exception_handler(ValueError)
 async def _valor(_, exc):
     return JSONResponse({"detail": str(exc)}, status_code=400)
+
+
+@app.exception_handler(PermissionError)
+async def _no_puede(_, exc):
+    return JSONResponse({"detail": str(exc) or "No tenés permiso."}, status_code=403)
 
 
 @app.exception_handler(LookupError)
@@ -102,8 +108,8 @@ def usuario_actual(request: Request):
     if ses["debe_cambiar"] and request.url.path not in libres:
         raise HTTPException(403, "Tenés que cambiar tu contraseña antes de continuar.")
     # El operador de Atención al socio solo usa su sección: no entra a la facturación ni a los portales
-    if ses["rol"] == "atencion" and not (request.url.path in libres or request.url.path.startswith("/api/atencion/")):
-        raise HTTPException(403, "Tu usuario solo tiene acceso a Atención al socio.")
+    if ses["rol"] == "atencion" and not (request.url.path in libres or request.url.path.startswith(("/api/atencion/", "/api/tareas/"))):
+        raise HTTPException(403, "Tu usuario solo tiene acceso a Atención al socio y a Seguimiento de tareas.")
     return {"usuario": ses["usuario"], "nombre": ses["nombre"], "rol": ses["rol"], "ip": _ip(request),
             "debe_cambiar": bool(ses["debe_cambiar"])}
 
@@ -162,7 +168,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "23/12/2026 · 53"
+VERSION = "27/12/2026 · 55"
 
 
 @app.get("/api/health")
@@ -1900,6 +1906,109 @@ def fp_resumen(u=Auth):
     return factprof.resumen()
 
 
+
+# ───────────── Seguimiento de tareas ─────────────
+
+@app.get("/api/tareas/yo")
+def ta_yo(u=Auth):
+    return tareas.yo(u)
+
+
+@app.get("/api/tareas/panel")
+def ta_panel(area: str = "", mes: str = "", u=Auth):
+    return tareas.panel(u, area, mes)
+
+
+@app.get("/api/tareas/mias")
+def ta_mias(estado: str = "pendientes", u=Auth):
+    return tareas.mias(u, estado)
+
+
+@app.get("/api/tareas/gestion")
+def ta_gestion(area: str = "", mes: str = "", u=Auth):
+    return tareas.gestion(u, area, mes)
+
+
+@app.get("/api/tareas/persona")
+def ta_persona(usuario: str, estado: str = "pendientes", u=Auth):
+    return tareas.de_persona(u, usuario, estado)
+
+
+@app.post("/api/tareas/tarea")
+async def ta_alta(request: Request, u=Auth):
+    r = tareas.crear(await request.json(), u)
+    A(u, "tareas.alta", None, "tarea", r["numero"], asignado=r["asignado"], tope=r["tope"])
+    tareas.avisar()
+    return r
+
+
+@app.get("/api/tareas/tarea/{tid}")
+def ta_detalle(tid: int, u=Auth):
+    return tareas.detalle(tid, u)
+
+
+@app.post("/api/tareas/tarea/{tid}/avance")
+async def ta_avance(tid: int, request: Request, u=Auth):
+    r = tareas.avance(tid, await request.json(), u)
+    A(u, "tareas.finalizar" if r.get("finalizada") else "tareas.avance", None, "tarea", r["numero"], **{k: v for k, v in r.items() if k in ("paso", "desvio", "estrellas")})
+    return r
+
+
+@app.post("/api/tareas/tarea/{tid}/finalizar")
+async def ta_finalizar(tid: int, request: Request, u=Auth):
+    r = tareas.finalizar(tid, await request.json(), u)
+    A(u, "tareas.finalizar", None, "tarea", r["numero"], desvio=r["desvio"], estrellas=r["estrellas"])
+    return r
+
+
+@app.post("/api/tareas/tarea/{tid}/solicitar")
+async def ta_solicitar(tid: int, request: Request, u=Auth):
+    r = tareas.solicitar(tid, await request.json(), u)
+    A(u, "tareas.solicitud", None, "tarea", r["numero"], tipo=r["tipo"])
+    return r
+
+
+@app.post("/api/tareas/solicitud/{sid}/resolver")
+async def ta_resolver(sid: int, request: Request, u=Auth):
+    r = tareas.resolver(sid, await request.json(), u)
+    A(u, "tareas.solicitud.respuesta", None, "tarea", r["numero"], **{k: v for k, v in r.items() if k not in ("id", "numero")})
+    tareas.avisar()
+    return r
+
+
+@app.post("/api/tareas/tarea/{tid}/jefe")
+async def ta_jefe(tid: int, request: Request, u=Auth):
+    r = tareas.accion_jefe(tid, await request.json(), u)
+    A(u, "tareas." + r["accion"], None, "tarea", r["numero"], **{k: v for k, v in r.items() if k not in ("id", "numero", "accion")})
+    tareas.avisar()
+    return r
+
+
+@app.get("/api/tareas/esquema")
+def ta_esquema(u=Auth):
+    tareas._puede_esquema(u)
+    return tareas.esquema()
+
+
+@app.post("/api/tareas/esquema/{fid}")
+async def ta_esquema_guardar(fid: int, request: Request, u=Auth):
+    r = tareas.guardar_esquema(fid, await request.json(), u)
+    A(u, "tareas.esquema", None, "financiador", fid, **{k: v for k, v in r.items() if k != "id"})
+    return r
+
+
+@app.get("/api/tareas/config")
+def ta_config(u=Admin):
+    return tareas.config()
+
+
+@app.post("/api/tareas/config/miembro")
+async def ta_miembro(request: Request, u=Admin):
+    r = tareas.guardar_miembro(await request.json())
+    A(u, "tareas.miembro", None, "usuario", r["usuario"], **{k: v for k, v in r.items() if k != "usuario"})
+    return r
+
+
 @app.get("/api/factprof/panel")
 def fp_panel(dias: int = 1, seccion: str = "", u=Auth):
     return factprof.panel(dias, seccion)
@@ -2490,7 +2599,7 @@ def _index_con_version():
     el navegador baja la versión nueva en lugar de seguir usando la que tenía guardada."""
     with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
         html = f.read()
-    for nombre in ("app.js", "atencion.js", "factprof.js", "app.css"):
+    for nombre in ("app.js", "atencion.js", "factprof.js", "tareas.js", "app.css"):
         with open(os.path.join(STATIC, nombre), "rb") as f:
             huella = hashlib.sha256(f.read()).hexdigest()[:12]
         html = html.replace(f"/static/{nombre}", f"/static/{nombre}?v={huella}")
