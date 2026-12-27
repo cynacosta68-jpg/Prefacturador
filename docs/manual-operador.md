@@ -746,3 +746,8 @@ Al adjuntar una factura en PDF (la cargue el analista o la envíe el profesional
 - **Estrellas:** 5 antes del tope, 4 el día del tope, 3 hasta un día hábil de demora, 2 hasta tres, 1 con más de tres. El ranking del mes es el promedio; las reasignadas y anuladas no puntúan.
 - **Avisos por mail:** cada persona recibe un mail cuando le asignan tareas (las mensuales del día 25 van juntas en uno solo) y otro cuando a una tarea le faltan dos días hábiles o menos para el tope. Salen al mail cargado en Usuarios; el de vencimiento, solo en días hábiles desde las 8.
 - **OSDE:** «último día del mes» se toma como tercer día hábil del mes siguiente (se procesa hasta fin de mes y se presenta hasta el tercer día hábil).
+- **Inicio de mes completo (OSDE, SEROS):** las obras sociales con tope en días hábiles del mes siguiente empiezan a correr el primer día hábil de ese mes; la tarea se asigna ese día y no el 25. Se cambia en Esquema mensual → «Modificar» → «Empieza a correr».
+
+## Módulos por usuario
+
+En Administración → Usuarios, el lápiz de cada usuario tiene «Módulos que ve»: se destildan los que esa persona no debe ver. El administrador ve siempre todos; el operador de Atención al socio solo puede tener Atención al socio y Seguimiento de tareas.
