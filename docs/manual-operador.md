@@ -759,3 +759,7 @@ En Administración → Usuarios, el lápiz de cada usuario tiene «Módulos que 
 - **Íconos de vencimiento:** triángulo cuando faltan dos días hábiles o menos; campana roja cuando ya venció.
 - **Solicitudes propias:** quien pide una prórroga o reasignación no la ve entre las solicitudes por responder ni puede aceptarla o rechazarla; la responde su superior o el administrador.
 - **SEROS (Facturación a profesionales):** el relevamiento ya no corre solo; se inicia a mano.
+
+## Jefa o coordinadora con más de un área
+
+No hace falta otro usuario. En Seguimiento de tareas → Configuración se vincula el usuario con una de sus áreas y, en la columna «Otras áreas a cargo», se tildan las demás con «Cambiar». Asigna, ve y responde solicitudes en todas; en Gestión del equipo puede filtrar por cada una.
