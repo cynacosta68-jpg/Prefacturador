@@ -118,6 +118,8 @@ def nivel(u):
     if u["rol"] == "admin":
         return "general"
     m = miembro(u["usuario"])
+    if u["rol"] == "supervisor":                  # el mando medio asigna en su área (la de su persona vinculada) y también recibe tareas
+        return "" if not m else "general" if m["nivel"] == "general" else "jefe"
     return m["nivel"] if m else ""
 
 

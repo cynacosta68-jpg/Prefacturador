@@ -126,7 +126,7 @@ $("#volver").onclick = () => iniciar();
 $("#miClave").onclick = () => cambiarClave(false);
 $$("[data-global]").forEach(b => b.onclick = () => abrir(null, b.dataset.global));
 $("#volverMenu").onclick = () => { S.inicioVista = "menu"; iniciar(); };
-const ROLES = { admin: "Administrador", operador: "Operador de facturación", atencion: "Operador de Atención al socio" };
+const ROLES = { admin: "Administrador", supervisor: "Operador administrador", operador: "Operador de facturación", atencion: "Operador de Atención al socio" };
 
 function cambiarClave(obligatorio) {
   modal(`<h3>${obligatorio ? "Tenés que cambiar tu contraseña para continuar" : "Cambiar contraseña"}</h3>
@@ -1427,11 +1427,11 @@ VISTAS.usuarios = async () => {
       <fieldset class="uMods"><legend>Módulos que ve</legend>${Object.entries(modulos).map(([k, n]) => `<label><input type="checkbox" name="mod" value="${k}" ${!f || f.modulos.includes(k) ? "checked" : ""}> ${esc(n)}</label>`).join("")}
         <p class="suave" id="uModNota"></p></fieldset>
       <p class="suave">Mínimo 10 caracteres con letras y números. La persona deberá cambiarla en su primer ingreso.</p>
-      <p class="suave"><b>Operador de facturación:</b> trabaja la pre-facturación y solo consulta Atención al socio. <b>Operador de Atención al socio:</b> gestiona Atención al socio y no entra a la facturación. <b>Administrador:</b> ve y gestiona todo.</p>
+      <p class="suave"><b>Operador de facturación:</b> trabaja la pre-facturación y solo consulta Atención al socio. <b>Operador de Atención al socio:</b> gestiona Atención al socio y no entra a la facturación. <b>Operador administrador:</b> mando medio; gestiona todos los módulos, asigna tareas en su área y también las recibe, sin acceso a usuarios, auditoría ni copias. <b>Administrador:</b> ve y gestiona todo.</p>
       <div class="pie"><button type="button" class="btn" data-cerrar>Cancelar</button><button class="btn primario">Guardar</button></div></form>`);
     const fu = $("#fu"), cajas = $$("#fu [name=mod]");
     const segunRol = () => { const r = fu.rol.value; cajas.forEach(c => { const ok = modulos_rol[r].includes(c.value); c.disabled = r === "admin" || !ok; if (r === "admin") c.checked = true; else if (!ok) c.checked = false; });
-      $("#uModNota").textContent = r === "admin" ? "El administrador ve siempre todos los módulos." : r === "atencion" ? "El operador de Atención al socio no entra a la facturación: solo se le pueden habilitar Atención al socio y Seguimiento de tareas." : "Destildá los módulos que esta persona no debe ver."; };
+      $("#uModNota").textContent = r === "admin" ? "El administrador ve siempre todos los módulos." : r === "supervisor" ? "Gestiona los módulos tildados y asigna tareas en su área (la de su persona vinculada en Seguimiento de tareas). No entra a Administración." : r === "atencion" ? "El operador de Atención al socio no entra a la facturación: solo se le pueden habilitar Atención al socio y Seguimiento de tareas." : "Destildá los módulos que esta persona no debe ver."; };
     fu.rol.onchange = () => { cajas.forEach(c => c.checked = true); segunRol(); }; segunRol();
     $("#fu").onsubmit = async e => {
       e.preventDefault();

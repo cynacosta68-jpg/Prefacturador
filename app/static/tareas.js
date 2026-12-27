@@ -16,7 +16,7 @@ const taBarra = (pct, clase = "") => `<svg class="taBar ${clase}" viewBox="0 0 1
 const taTitulo = t => `<b>${esc(t.titulo)}</b>${t.solicitud ? `<small>${esc(t.solicitud)} solicitada · esperando respuesta</small>` : t.pasos ? `<small>Paso ${t.paso} de ${t.pasos}${t.paso_txt ? ": " + esc(t.paso_txt.toLowerCase()) : ""}</small>` : ""}`;
 const taDesvio = t => t.desvio == null ? "—" : t.desvio < 0 ? `<span class="et ok">${-t.desvio} día${t.desvio === -1 ? "" : "s"} antes</span>` : t.desvio === 0 ? `<span class="et ok">En término</span>` : `<span class="et mal">${t.desvio} día${t.desvio === 1 ? "" : "s"} de demora</span>`;
 const taDur = s => s == null ? "—" : (s / 86400 < 1 ? "Menos de 1 día hábil" : `${(s / 86400).toFixed(1).replace(".", ",").replace(",0", "")} días hábiles`);
-const taSinEquipo = () => TA.yo && !TA.yo.miembro ? `<div class="aviso info">Tu usuario todavía no está vinculado a una persona del equipo${S.me.rol === "admin" ? ": hacelo en Configuración" : ": pedile al administrador que lo vincule"}. Hasta entonces no se te pueden asignar tareas.</div>` : "";
+const taSinEquipo = () => TA.yo && !TA.yo.miembro ? `<div class="aviso info">Tu usuario todavía no está vinculado a una persona del equipo${S.me.rol === "admin" ? ": hacelo en Configuración" : ": pedile al administrador que lo vincule"}. Hasta entonces no se te pueden asignar tareas${S.me.rol === "supervisor" ? " ni podés asignarlas" : ""}.</div>` : "";
 const taClic = (sel, volver) => $$(sel).forEach(tr => { if (tr.dataset.id) { tr.classList.add("clic"); tr.onclick = e => { if (!e.target.closest("button")) taDetalle(+tr.dataset.id, volver); }; } });
 const taHoy = () => asIso(new Date());
 

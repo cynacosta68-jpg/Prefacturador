@@ -120,7 +120,7 @@ def usuario_actual(request: Request):
 
 MODULOS = {"prefact": "Pre-facturación", "atencion": "Atención al socio", "factprof": "Facturación a profesionales", "tareas": "Seguimiento de tareas"}
 # El operador de Atención al socio no entra a la facturación ni a los portales, se tilde lo que se tilde
-MODULOS_ROL = {"admin": tuple(MODULOS), "operador": tuple(MODULOS), "atencion": ("atencion", "tareas")}
+MODULOS_ROL = {"admin": tuple(MODULOS), "supervisor": tuple(MODULOS), "operador": tuple(MODULOS), "atencion": ("atencion", "tareas")}
 
 
 def modulos_de(rol, guardado):
@@ -152,7 +152,7 @@ def solo_admin(u=Depends(usuario_actual)):
 
 def gestor_atencion(u=Depends(usuario_actual)):
     """Atención al socio: carga y modifica el operador de Atención al socio (y el administrador). El resto solo consulta."""
-    if u["rol"] not in ("admin", "atencion"):
+    if u["rol"] not in ("admin", "supervisor", "atencion"):
         raise HTTPException(403, "Solo el operador de Atención al socio puede cargar o modificar. Tu usuario es de consulta.")
     return u
 
@@ -160,7 +160,7 @@ def gestor_atencion(u=Depends(usuario_actual)):
 Auth = Depends(usuario_actual)
 Admin = Depends(solo_admin)
 Gestor = Depends(gestor_atencion)
-ROLES = ("admin", "operador", "atencion")
+ROLES = ("admin", "supervisor", "operador", "atencion")   # supervisor: mando medio, gestiona los módulos y asigna tareas, sin Administración
 
 
 def A(u, accion, os_key=None, entidad=None, entidad_id=None, **detalle):
@@ -198,7 +198,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "27/12/2026 · 57"
+VERSION = "27/12/2026 · 59"
 
 
 @app.get("/api/health")
@@ -209,7 +209,7 @@ def health():
 @app.get("/api/me")
 def me(u=Auth):
     base = {"usuario": u["usuario"], "nombre": u["nombre"], "rol": u["rol"], "debe_cambiar": u["debe_cambiar"], "modulos": u["modulos"],
-            "inactividad_min": seguridad.IDLE_MINUTES, "atencion_gestiona": u["rol"] in ("admin", "atencion")}
+            "inactividad_min": seguridad.IDLE_MINUTES, "atencion_gestiona": u["rol"] in ("admin", "supervisor", "atencion")}
     if "prefact" not in u["modulos"]:
         return {**base, "obras": {}, "links": {}, "resumen": {}}
     return {**base, "obras": logic.OBRAS, "links": LINKS, "resumen": {k: _resumen(k) for k in logic.OBRAS}}
