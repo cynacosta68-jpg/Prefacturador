@@ -14,7 +14,8 @@ const taSvg = (clase, rotulo, trazo) => `<svg class="taIco ${clase}" viewBox="0 
 const ICO_URGENTE = taSvg("urg", "Urgente", `<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>`);
 const ICO_ALERTA = taSvg("alerta", "Próxima a vencer", `<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.5v3.2M8 11.4v.1"/>`);
 const ICO_ALARMA = taSvg("alarma", "Vencida", `<path d="M4 11.5V7.3a4 4 0 0 1 8 0v4.2l1.2 1.3H2.8z"/><path d="M6.6 14.3a1.5 1.5 0 0 0 2.8 0M2.3 4.2 3.8 2.6M13.7 4.2l-1.5-1.6"/>`);
-const taVence = t => !t.abierta ? "—" : `${t.vencida ? ICO_ALARMA : t.restan <= 2 ? ICO_ALERTA : ""}<span class="et ${t.vencida || t.restan === 0 ? "mal" : t.restan <= 2 ? "info" : "gris"}" data-v="${t.restan}">${esc(t.vence_txt)}</span>`;
+const ICO_ALDIA = taSvg("aldia", "En plazo", `<circle cx="8" cy="8" r="6.2"/><path d="M8 4.6V8l2.3 1.5"/>`);
+const taVence = t => !t.abierta ? "—" : `${t.vencida ? ICO_ALARMA : t.restan <= 2 ? ICO_ALERTA : ICO_ALDIA}<span class="et ${t.vencida || t.restan === 0 ? "mal" : t.restan <= 2 ? "info" : "gris"}" data-v="${t.restan}">${esc(t.vence_txt)}</span>`;
 const taEstado = t => `<span class="et ${t.estado === "Finalizada" ? "ok" : t.estado === "Nueva" ? "info" : t.estado === "Anulada" ? "mal" : "gris"}">${esc(t.estado)}</span>`;
 const taBarra = (pct, clase = "") => `<svg class="taBar ${clase}" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="${pct}%"><rect class="fondo" width="100" height="6"></rect><rect class="lleno" width="${Math.max(0, Math.min(100, pct))}" height="6"></rect></svg>`;
 const taTitulo = t => `${t.urgente ? ICO_URGENTE : ""}<b>${esc(t.titulo)}</b>${t.solicitud ? `<small>${esc(t.solicitud)} solicitada · esperando respuesta</small>` : t.pasos ? `<small>Paso ${t.paso} de ${t.pasos}${t.paso_txt ? ": " + esc(t.paso_txt.toLowerCase()) : ""}</small>` : ""}`;

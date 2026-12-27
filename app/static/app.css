@@ -477,3 +477,4 @@ tr.fpTot td{font-weight:700;border-top:2px solid #98a2b3}tr.clic{cursor:pointer}
 th.taOrd{cursor:pointer;user-select:none;white-space:nowrap}th.taOrd::after{content:"↕";margin-left:5px;color:#c2c8d2;font-size:10px}th.taOrd[data-dir=asc]::after{content:"↑";color:var(--navy)}th.taOrd[data-dir=desc]::after{content:"↓";color:var(--navy)}
 th.taOrd:focus-visible{outline:2px solid var(--navy);outline-offset:-2px}
 .taTildes.col{flex-direction:column;gap:8px}
+.taIco.aldia{color:#1f7a4d}
