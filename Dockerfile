@@ -9,6 +9,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HEADLESS=true \
     PORT=8000
 
+# OCR para los reportes de S.E.R.O.S. guardados como "impresos" (sin texto): Tesseract con español
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-spa \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 COPY requirements.txt .
 RUN pip install --no-cache-dir --break-system-packages -r requirements.txt

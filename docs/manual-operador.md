@@ -763,3 +763,20 @@ En Administración → Usuarios, el lápiz de cada usuario tiene «Módulos que 
 ## Jefa o coordinadora con más de un área
 
 No hace falta otro usuario. En Seguimiento de tareas → Configuración se vincula el usuario con una de sus áreas y, en la columna «Otras áreas a cargo», se tildan las demás con «Cambiar». Asigna, ve y responde solicitudes en todas; en Gestión del equipo puede filtrar por cada una.
+
+## S.E.R.O.S. en Pre-facturación
+
+En Pre-facturación hay una tarjeta **S.E.R.O.S.** junto a las demás obras sociales. Abre la aplicación de S.E.R.O.S. (reportes de Conexia: Ambulatorio y Prácticas → control de totales → template EVWEB) con el mismo usuario del Prefacturador; no tiene ingreso propio. «Volver al Prefacturador» regresa al menú.
+
+- Entran los usuarios que tienen habilitado el módulo Pre-facturación. El administrador del Prefacturador es administrador de S.E.R.O.S.; el resto entra como operador.
+- La lógica es la de la aplicación original (bot, lectura de reportes, OCR, controles, versiones, template, historial).
+
+### Variables en Easypanel (servicio del Prefacturador)
+
+| Variable | Para qué |
+|---|---|
+| `SEROS_DATABASE_URL` | «Internal connection URL» del Postgres de la aplicación de S.E.R.O.S. anterior. Con esto se conserva todo lo cargado. Sin definir, S.E.R.O.S. arranca con una base nueva y vacía en `/data/seros/seros.db`. |
+| `SEROS_ENCRYPTION_KEY` | La misma `APP_ENCRYPTION_KEY` de la aplicación anterior. Sin ella no se pueden leer las claves de Conexia guardadas. |
+| `SEROS_WORKER_ENABLED` | `false` para que no arranque el bot de descargas (por defecto arranca). |
+
+Con el Prefacturador apuntando a esa base, **apagar el servicio anterior de S.E.R.O.S.**: el bot debe correr en un solo lugar. El servicio necesita al menos 1 GB de memoria.
