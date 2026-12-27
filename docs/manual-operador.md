@@ -734,3 +734,15 @@ Al adjuntar una factura en PDF (la cargue el analista o la envíe el profesional
 ## Facturación a profesionales · presentación por mail (SWISS, OSDE, SEROS)
 
 «Enviar a la obra social» ya no adjunta un ZIP: el mail lleva el período, el código de presentación y un botón «Ver y descargar comprobantes». Ese enlace abre una página con la lista de profesionales y cada comprobante para descargar uno a uno. El enlace vale 60 días, solo muestra los comprobantes de esa presentación y cada descarga queda en la auditoría. En «Presentaciones» se ve la factura de origen de la obra social y el comprobante de cada profesional.
+
+## Seguimiento de tareas
+
+- **Quién es quién:** el administrador vincula cada usuario con su persona de la base de áreas y personas (Seguimiento de tareas → Configuración). El nivel sale del cargo: jefe, coordinador o gerente asignan; el resto recibe tareas.
+- **Asignar:** solo el jefe o coordinador, a personas de su área, con un tope. Elige si la ve todo el equipo o solo quien la recibe (el resto ve «Tarea reservada»).
+- **Plazos:** el tiempo corre desde la asignación hasta la finalización. Las demoras se cuentan en días hábiles desde el tope (sin sábados, domingos ni los feriados cargados en Atención al socio).
+- **Colaboradora:** en «Mis tareas» abre la tarea, registra avances, la finaliza o pide prórroga o reasignación. Al finalizarla pasa a «Finalizadas» con su trazabilidad.
+- **Solicitudes:** las responde el jefe en «Gestión del equipo». La prórroga aceptada cambia el tope; la reasignación aceptada cierra la tarea para quien la tenía y crea una nueva para la otra persona, con la trazabilidad anterior.
+- **Esquema mensual:** el día 25 se asigna sola una tarea de facturación por obra social a su referente principal, con el tope que sale del plazo del Portal de presentación. Se finaliza al marcar «Presentada en el portal». Si el tope cae en día no hábil, se adelanta al hábil anterior.
+- **Estrellas:** 5 antes del tope, 4 el día del tope, 3 hasta un día hábil de demora, 2 hasta tres, 1 con más de tres. El ranking del mes es el promedio; las reasignadas y anuladas no puntúan.
+- **Avisos por mail:** cada persona recibe un mail cuando le asignan tareas (las mensuales del día 25 van juntas en uno solo) y otro cuando a una tarea le faltan dos días hábiles o menos para el tope. Salen al mail cargado en Usuarios; el de vencimiento, solo en días hábiles desde las 8.
+- **OSDE:** «último día del mes» se toma como tercer día hábil del mes siguiente (se procesa hasta fin de mes y se presenta hasta el tercer día hábil).
