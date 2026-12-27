@@ -146,7 +146,7 @@ VISTAS.ta_gestion = async () => {
   const g = await api("/api/tareas/gestion?" + qs({ area: TA.garea })), i = g.indicadores;
   const nombre = u => (g.equipo.find(m => m.usuario === u) || {}).persona || u;
   $("#vista").innerHTML = `<div class="barra"><button class="btn primario" id="taNueva">Asignar tarea</button>
-      ${g.todas && g.areas.length > 1 ? `<span class="fpSep"></span><button class="btn mini ${g.area ? "" : "primario"}" data-garea="">Todas las áreas</button>${g.areas.map(a => `<button class="btn mini ${g.area === a ? "primario" : ""}" data-garea="${esc(a)}">${esc(a)}</button>`).join("")}` : ""}</div>
+      ${g.areas.length > 1 ? `<span class="fpSep"></span><button class="btn mini ${g.area ? "" : "primario"}" data-garea="">${g.todas ? "Todas las áreas" : "Mis áreas"}</button>${g.areas.map(a => `<button class="btn mini ${g.area === a ? "primario" : ""}" data-garea="${esc(a)}">${esc(a)}</button>`).join("")}` : ""}</div>
     ${g.equipo.length ? "" : `<div class="aviso">Todavía no hay personas vinculadas al equipo: ${S.me.rol === "admin" ? "vinculá cada usuario con su persona en Configuración" : "pedile al administrador que vincule cada usuario con su persona"}.</div>`}
     <div class="asTiles taTiles">${taTile("Solicitudes por responder", i.solicitudes, i.solicitudes ? `${i.prorrogas} de prórroga · ${i.solicitudes - i.prorrogas} de reasignación` : "Ninguna pendiente")}
       ${taTile("En curso", i.en_curso, `${i.personas} persona${i.personas === 1 ? "" : "s"}`)}${taTile("Vencidas", i.vencidas, "Requieren atención", i.vencidas ? "mal" : "")}
@@ -185,7 +185,7 @@ VISTAS.ta_gestion = async () => {
 function taFormNueva(g) {
   modal(`<h3>Asignar tarea</h3><form id="fTa"><div class="rejilla">
       <label class="ancha">Tarea<input name="titulo" maxlength="160" required></label>
-      <label>Asignar a<select name="asignado" required><option value="">Elegí</option>${g.equipo.map(m => `<option value="${esc(m.usuario)}">${esc(m.persona)}${g.todas ? " · " + esc(m.area) : ""}</option>`).join("")}</select></label>
+      <label>Asignar a<select name="asignado" required><option value="">Elegí</option>${g.equipo.map(m => `<option value="${esc(m.usuario)}">${esc(m.persona)}${g.areas.length > 1 ? " · " + esc(m.area) : ""}</option>`).join("")}</select></label>
       <label>Tope<input type="date" name="tope" min="${taHoy()}" required></label>
       <label class="ancha">Quién la ve<select name="reservada"><option value="">Todo el equipo</option><option value="1">Solo quien la tiene asignada (el resto ve que tiene una tarea, no cuál)</option></select></label>
       <label class="ancha">Detalle (opcional)<textarea name="detalle" rows="3" maxlength="2000"></textarea></label></div>
@@ -269,16 +269,22 @@ VISTAS.ta_config = async () => {
   await taYo();
   const c = await api("/api/tareas/config");
   $("#vista").innerHTML = `${c.personas.length ? "" : `<div class="aviso">La base de áreas y personas está vacía: importala en Atención al socio, Configuración.</div>`}
-    <div class="aviso info">Las tareas se asignan a usuarios. El jefe o coordinador asigna y responde solicitudes de su área; el nivel «todas las áreas» ve y asigna en todas. El administrador siempre ve todo.
+    <div class="aviso info">Las tareas se asignan a usuarios. El jefe o coordinador asigna y responde solicitudes de su área; si conduce más de una, se le agregan en «Otras áreas a cargo» (no hace falta otro usuario); el nivel «todas las áreas» ve y asigna en todas. El administrador siempre ve todo.
       Al vincular a una referente de obras sociales se le asignan solas sus tareas mensuales del proceso vigente.
       Los avisos por mail (tarea nueva y tareas por vencer) van al mail que cada usuario tiene cargado en Usuarios.</div>
     ${tabla([{ k: "usuario", t: "Usuario", f: x => `<b>${esc(x.usuario)}</b>${x.activo ? "" : ` <span class="et mal">Inactivo</span>`}` }, { k: "nombre", t: "Nombre" },
       { k: "persona", t: "Persona del equipo", f: x => `<select data-per="${esc(x.usuario)}" aria-label="Persona de ${esc(x.usuario)}"><option value="">Sin vincular</option>${c.personas.map(p => `<option value="${p.id}" ${p.id === (x.persona_id || x.sugerida) ? "selected" : ""}>${esc(p.nombre)} · ${esc(p.area)}${p.cargo ? " · " + esc(p.cargo) : ""}</option>`).join("")}</select>${!x.persona && x.sugerida ? `<small>Sugerida por el nombre: falta guardar</small>` : ""}` },
-      { k: "nivel", t: "Nivel", f: x => `<select data-niv="${esc(x.usuario)}" aria-label="Nivel de ${esc(x.usuario)}"><option value="">Según el cargo</option>${Object.entries(c.niveles).map(([k, t]) => `<option value="${k}" ${k === x.nivel ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>` }],
-    c.usuarios.map(x => ({ ...x, id: x.usuario })), { acciones: () => `<button class="btn mini primario">Guardar</button>` })}`;
-  $$("#vista tbody .btn").forEach(b => b.onclick = async () => { const u = b.closest("tr").dataset.id;
+      { k: "nivel", t: "Nivel", f: x => `<select data-niv="${esc(x.usuario)}" aria-label="Nivel de ${esc(x.usuario)}"><option value="">Según el cargo</option>${Object.entries(c.niveles).map(([k, t]) => `<option value="${k}" ${k === x.nivel ? "selected" : ""}>${esc(t)}</option>`).join("")}</select>` },
+      { k: "areas_extra", t: "Otras áreas a cargo", f: x => x.nivel === "jefe" ? `${x.areas_extra.length ? esc(x.areas_extra.join(" · ")) : `<span class="suave">Ninguna</span>`} <button class="btn mini" data-areas="${esc(x.usuario)}">Cambiar</button>` : `<span class="suave">—</span>` }],
+    c.usuarios.map(x => ({ ...x, id: x.usuario })), { acciones: () => `<button class="btn mini primario" data-guardar>Guardar</button>` })}`;
+  $$("[data-areas]").forEach(b => b.onclick = () => { const x = c.usuarios.find(y => y.usuario === b.dataset.areas);
+    modal(`<h3>Áreas a cargo de ${esc(x.persona || x.usuario)}</h3><p class="suave">Su área es ${esc(x.area)}. Tildá las otras áreas que también conduce: va a asignar, ver y responder solicitudes en todas con un solo usuario.</p>
+      <form id="fAreas" novalidate><div class="taTildes col">${c.areas.filter(a => a !== x.area).map(a => `<label><input type="checkbox" name="a" value="${esc(a)}" ${x.areas_extra.includes(a) ? "checked" : ""}> ${esc(a)}</label>`).join("")}</div>${AS_PIE("Guardar")}</form>`);
+    asEnvio($("#fAreas"), async () => { await api("/api/tareas/config/miembro", { json: { usuario: x.usuario, persona_id: x.persona_id, nivel: x.nivel, areas_extra: $$("#fAreas [name=a]:checked").map(i => i.value) } });
+      cerrarModal(); toast("Áreas guardadas."); asRecargar(); }); });
+  $$("#vista tbody [data-guardar]").forEach(b => b.onclick = async () => { const u = b.closest("tr").dataset.id;
     try { const r = await api("/api/tareas/config/miembro", { json: { usuario: u, persona_id: +$(`[data-per="${CSS.escape(u)}"]`).value || null, nivel: $(`[data-niv="${CSS.escape(u)}"]`).value } });
-      toast(r.quitado ? "Quitado del equipo." : `${r.persona}: ${c.niveles[r.nivel].toLowerCase()}.`); asRecargar(); } catch (e) { fallo(e); } });
+      toast(r.quitado ? "Quitado del equipo." : `${r.persona}: ${c.niveles[r.nivel].toLowerCase()}${r.areas_extra.length ? ", también a cargo de " + r.areas_extra.join(" y ") : ""}.`); asRecargar(); } catch (e) { fallo(e); } });
 };
 
 /* ───────────── Ordenar cualquier tabla del módulo con un clic en el encabezado ───────────── */

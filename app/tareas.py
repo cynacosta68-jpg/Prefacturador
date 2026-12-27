@@ -6,6 +6,7 @@ proceso de facturación se generan solas el día 25, una por obra social, con el
 Las personas, las áreas y los feriados son los de Atención al socio; los referentes y los plazos, los del Portal de
 presentación.
 """
+import json
 import calendar
 import html
 import os
@@ -51,7 +52,7 @@ def preparar():
         if "inicio" not in [r[1] for r in c.execute("PRAGMA table_info(ta_esquema)").fetchall()]:
             c.execute("ALTER TABLE ta_esquema ADD COLUMN inicio TEXT")
         hay = [r[1] for r in c.execute("PRAGMA table_info(ta_tareas)").fetchall()]
-        for col in ("orden_fecha", "orden_por"):
+        for col in ("orden_fecha", "orden_por", "areas_extra"):
             if col not in [r[1] for r in c.execute("PRAGMA table_info(ta_miembros)").fetchall()]:
                 c.execute(f"ALTER TABLE ta_miembros ADD COLUMN {col} TEXT")
         for col, tipo in (("aviso_asig", "INTEGER NOT NULL DEFAULT 1"), ("aviso_venc", "INTEGER NOT NULL DEFAULT 0"), ("prioridad", "INTEGER"), ("urgente", "INTEGER NOT NULL DEFAULT 0")):   # las que ya existían no se avisan como nuevas
@@ -132,8 +133,25 @@ def _ambito(u):
     if n == "general":
         return None
     if n == "jefe":
-        return miembro(u["usuario"])["area"]
+        m = miembro(u["usuario"])
+        return {m["area"], *_extras(m)}
     raise PermissionError("Solo el jefe o coordinador puede hacer esto.")
+
+
+def _extras(m):
+    """Otras áreas que conduce además de la propia."""
+    try:
+        return [a for a in json.loads(m["areas_extra"] or "[]") if isinstance(a, str) and a and a != m["area"]]
+    except (ValueError, TypeError, KeyError, IndexError):
+        return []
+
+
+def _en(col, areas):
+    """Filtro SQL por un conjunto de áreas (None = todas)."""
+    if areas is None:
+        return "", ()
+    areas = sorted(areas)
+    return f" AND {col} IN ({','.join('?' * len(areas))})", tuple(areas)
 
 
 def _conduce(u, area):
@@ -141,7 +159,7 @@ def _conduce(u, area):
         a = _ambito(u)
     except PermissionError:
         return False
-    return a is None or a == area
+    return a is None or area in a
 
 
 def _nombres():
@@ -156,7 +174,7 @@ def equipo(u):
     """A quiénes les puede asignar tareas."""
     a = _ambito(u)
     return [m for m in db.q("SELECT m.usuario, m.persona, m.area, m.nivel FROM ta_miembros m JOIN usuarios u ON u.usuario=m.usuario WHERE u.activo=1 ORDER BY m.persona")
-            if a is None or m["area"] == a]
+            if a is None or m["area"] in a]
 
 
 def yo(u):
@@ -168,7 +186,7 @@ def yo(u):
          "vencidas": sum(_d(t["tope"]) < hoy for t in mias), "solicitudes": 0}
     if r["es_jefe"]:
         a = _ambito(u)
-        r["solicitudes"] = db.scalar("SELECT COUNT(*) FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente' AND s.pide<>?" + ("" if a is None else " AND t.area=?"), (u["usuario"],) if a is None else (u["usuario"], a))
+        r["solicitudes"] = db.scalar("SELECT COUNT(*) FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente' AND s.pide<>?" + _en("t.area", a)[0], (u["usuario"], *_en("t.area", a)[1]))
     del fer
     return r
 
@@ -182,9 +200,9 @@ def config():
         sug = next((p["id"] for p in personas if k and _clave(p["nombre"]) == k), None)
         actual = next((p["id"] for p in personas if m and p["nombre"] == m["persona"] and p["area"] == m["area"]), None)
         filas.append({"usuario": x["usuario"], "nombre": x["nombre"] or "", "rol": x["rol"], "activo": bool(x["activo"]),
-                      "persona": m["persona"] if m else "", "area": m["area"] if m else "", "nivel": m["nivel"] if m else "",
+                      "persona": m["persona"] if m else "", "area": m["area"] if m else "", "nivel": m["nivel"] if m else "", "areas_extra": _extras(m) if m else [],
                       "persona_id": actual, "sugerida": None if m else sug})
-    return {"usuarios": filas, "personas": personas, "niveles": NIVELES}
+    return {"usuarios": filas, "personas": personas, "niveles": NIVELES, "areas": sorted({p["area"] for p in personas})}
 
 
 def _nivel_por_cargo(cargo):
@@ -206,11 +224,20 @@ def guardar_miembro(d):
     if not p:
         raise LookupError("No existe la persona en la base de áreas y personas.")
     n = d.get("nivel") if d.get("nivel") in NIVELES else _nivel_por_cargo(p["cargo"])
+    validas = {x["area"] for x in db.q("SELECT DISTINCT area FROM as_personas WHERE activo=1")}
+    antes = db.q1("SELECT * FROM ta_miembros WHERE usuario=?", (usuario,))
+    if isinstance(d.get("areas_extra"), list):
+        extra = [a for a in d["areas_extra"] if a in validas]
+    elif antes:
+        extra = _extras(antes)
+    else:   # primera vez: si la misma persona figura como jefa o coordinadora en otras áreas, se toman solas
+        extra = [x["area"] for x in db.q("SELECT area, cargo FROM as_personas WHERE activo=1 AND nombre=? AND id<>?", (p["nombre"], p["id"])) if _nivel_por_cargo(x["cargo"]) != "colaborador"]
+    extra = sorted({a for a in extra if a != p["area"]}) if n == "jefe" else []
     with db.tx() as c:
-        c.execute("INSERT INTO ta_miembros(usuario, persona, area, nivel) VALUES (?,?,?,?) ON CONFLICT(usuario) DO UPDATE SET persona=excluded.persona, area=excluded.area, nivel=excluded.nivel",
-                  (usuario, p["nombre"], p["area"], n))
+        c.execute("INSERT INTO ta_miembros(usuario, persona, area, nivel, areas_extra) VALUES (?,?,?,?,?) ON CONFLICT(usuario) DO UPDATE SET persona=excluded.persona, area=excluded.area, nivel=excluded.nivel, areas_extra=excluded.areas_extra",
+                  (usuario, p["nombre"], p["area"], n, json.dumps(extra, ensure_ascii=False)))
     generar_mensuales()
-    return {"usuario": usuario, "persona": p["nombre"], "area": p["area"], "nivel": n}
+    return {"usuario": usuario, "persona": p["nombre"], "area": p["area"], "nivel": n, "areas_extra": extra}
 
 
 # ───────────── tareas ─────────────
@@ -563,10 +590,11 @@ def _base(area, mes):
     """Lo que comparten el panel del equipo y la gestión: tareas abiertas, finalizadas del mes y ranking."""
     generar_mensuales()
     fer, hoy, nom, mes = atencion.feriados(), date.today(), _nombres(), _mes(mes)
-    w, p = ("", ()) if not area else (" AND area=?", (area,))
+    area = None if not area else {area} if isinstance(area, str) else set(area)
+    w, p = _en("area", area)
     abiertas = [_ver(t, fer, hoy, nom, _pendientes()) for t in db.q(f"SELECT * FROM ta_tareas WHERE estado IN ({','.join('?' * len(ABIERTAS))})" + w, (*ABIERTAS, *p))]
     del_mes = db.q("SELECT * FROM ta_tareas WHERE estado='Finalizada' AND finalizada LIKE ?" + w, (mes + "%", *p))
-    miembros = [m for m in db.q("SELECT m.usuario, m.persona, m.area, m.nivel FROM ta_miembros m JOIN usuarios u ON u.usuario=m.usuario WHERE u.activo=1") if not area or m["area"] == area]
+    miembros = [m for m in db.q("SELECT m.usuario, m.persona, m.area, m.nivel FROM ta_miembros m JOIN usuarios u ON u.usuario=m.usuario WHERE u.activo=1") if not area or m["area"] in area]
     con_tareas = {t["asignado"] for t in abiertas} | {t["asignado"] for t in del_mes}
     miembros = [m for m in miembros if m["nivel"] == "colaborador" or m["usuario"] in con_tareas]
     return fer, hoy, mes, abiertas, del_mes, _ranking(del_mes, abiertas, hoy, nom, miembros)
@@ -594,16 +622,17 @@ def panel(u, area="", mes=""):
     if area not in areas:
         area = "" if area == "*" or not m or m["area"] not in areas else m["area"]
     fer, hoy, mes, abiertas, del_mes, rk = _base(area, mes)
+    mias = sorted({m["area"], *_extras(m)} & set(areas)) if m and m["nivel"] == "jefe" else []
     semana = _limite_semana(hoy, fer)
     desde = (datetime.now() - timedelta(days=4)).strftime("%Y-%m-%d %H:%M:%S")
     nuevas = [t for t in abiertas if t["estado"] == "Nueva" or t["creada"] >= desde]
     en_t = sum(t["desvio"] <= 0 for t in del_mes)
     try:
         amb = _ambito(u)
-        conducidas = None if amb is None else {amb}
+        conducidas = amb
     except PermissionError:
         conducidas = set()
-    return {"area": area, "areas": areas, "mes": mes,
+    return {"area": area, "areas": areas, "mias": mias if len(mias) > 1 else [], "mes": mes,
             "indicadores": {"nuevas": sum(t["estado"] == "Nueva" for t in abiertas), "en_curso": len(abiertas),
                             "semana": sum(not t["vencida"] and _d(t["tope"]) <= semana for t in abiertas), "vencidas": sum(t["vencida"] for t in abiertas),
                             "finalizadas": len(del_mes), "en_termino": en_t, "pct": round(en_t / len(del_mes) * 100) if del_mes else None},
@@ -613,13 +642,14 @@ def panel(u, area="", mes=""):
 
 def gestion(u, area="", mes=""):
     amb = _ambito(u)
-    areas = [a["area"] for a in db.q("SELECT DISTINCT area FROM ta_miembros ORDER BY area")] if amb is None else [amb]
-    area = amb if amb is not None else (area if area in areas else "")
-    fer, hoy, mes, abiertas, del_mes, rk = _base(area, mes)
+    areas = [a["area"] for a in db.q("SELECT DISTINCT area FROM ta_miembros ORDER BY area")] if amb is None else sorted(amb)
+    area = area if area in areas else areas[0] if amb is not None and len(areas) == 1 else ""
+    alcance = {area} if area else amb          # sin elegir área: todas las que conduce
+    fer, hoy, mes, abiertas, del_mes, rk = _base(alcance, mes)
     nom = _nombres()
     # Las solicitudes propias no se muestran: las responde el superior, nunca quien las pidió
     sol = db.q("SELECT s.*, t.numero, t.titulo, t.tope, t.asignado, t.area, t.fin_id FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente' AND s.pide<>?"
-               + ("" if not area else " AND t.area=?") + " ORDER BY s.id", (u["usuario"],) if not area else (u["usuario"], area))
+               + _en("t.area", alcance)[0] + " ORDER BY s.id", (u["usuario"], *_en("t.area", alcance)[1]))
     sup = _suplentes()
     for s in sol:
         s["pide_nombre"] = nom.get(s["pide"], s["pide"])
@@ -746,7 +776,7 @@ def esquema(hoy=None):
 
 def _puede_esquema(u):
     a = _ambito(u)
-    if a is not None and atencion.norm(a) != atencion.norm(atencion.AREA_OS):
+    if a is not None and atencion.norm(atencion.AREA_OS) not in {atencion.norm(x) for x in a}:
         raise PermissionError("El esquema mensual lo administra la jefatura o coordinación de Facturación.")
 
 
