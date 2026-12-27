@@ -751,3 +751,11 @@ Al adjuntar una factura en PDF (la cargue el analista o la envíe el profesional
 ## Módulos por usuario
 
 En Administración → Usuarios, el lápiz de cada usuario tiene «Módulos que ve»: se destildan los que esa persona no debe ver. El administrador ve siempre todos; el operador de Atención al socio solo puede tener Atención al socio y Seguimiento de tareas.
+
+## Prioridades y urgencia de las tareas
+
+- **Prioridad:** quien asigna ordena los pendientes de cada colaboradora (Gestión del equipo → «Prioridades», o la casilla al asignar). Se arrastra o se mueve con las flechas. La colaboradora ve sus tareas en ese orden y recibe un mail cuando cambia.
+- **Urgente:** se marca al asignar o desde la tarea; sale con el ícono del rayo.
+- **Íconos de vencimiento:** triángulo cuando faltan dos días hábiles o menos; campana roja cuando ya venció.
+- **Solicitudes propias:** quien pide una prórroga o reasignación no la ve entre las solicitudes por responder ni puede aceptarla o rechazarla; la responde su superior o el administrador.
+- **SEROS (Facturación a profesionales):** el relevamiento ya no corre solo; se inicia a mano.
