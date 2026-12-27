@@ -1,6 +1,8 @@
 """API + interfaz. Un solo servicio (una sola réplica: el bot corre en un hilo)."""
 import hashlib
+import html as _html
 import io
+import logging
 import json
 import asyncio
 import os
@@ -15,7 +17,7 @@ from urllib.parse import quote
 import pandas as pd
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
@@ -55,6 +57,46 @@ def _inicio():
     factprof_nc.preparar()
     tareas.iniciar()
     threading.Thread(target=_fp_auto_bucle, daemon=True).start()
+    _seros_iniciar()
+
+
+# ───────────────────────── S.E.R.O.S. (pre-facturación desde Conexia) ─────────────────────────
+# Es la aplicación «SEROS · Facturación EVWEB» completa, montada en /seros. Conserva su lógica y su base; entra con la
+# sesión del Prefacturador. Si no puede arrancar (falta una variable, la base no responde), el resto sigue funcionando
+# y /seros explica qué falta.
+SEROS_ERROR = ""
+try:
+    from .seros import main as seros_app
+except Exception as e:                                   # noqa: BLE001
+    seros_app, SEROS_ERROR = None, f"{type(e).__name__}: {e}"
+    logging.getLogger("seros").exception("S.E.R.O.S. no se pudo cargar")
+
+
+def _seros_iniciar():
+    global SEROS_ERROR
+    if seros_app is None:
+        return
+    try:
+        seros_app.iniciar()
+    except Exception as e:                               # noqa: BLE001
+        SEROS_ERROR = f"{type(e).__name__}: {e}"
+        logging.getLogger("seros").exception("S.E.R.O.S. no pudo arrancar")
+
+
+@app.on_event("shutdown")
+def _seros_detener():
+    if seros_app is not None and not SEROS_ERROR:
+        seros_app.detener()
+
+
+@app.middleware("http")
+async def _seros_disponible(request: Request, call_next):
+    if SEROS_ERROR and request.url.path.startswith("/seros"):
+        msg = "S.E.R.O.S. no está disponible: " + SEROS_ERROR
+        if "/api/" in request.url.path:
+            return JSONResponse({"detail": msg}, status_code=503)
+        return HTMLResponse(f"<!doctype html><meta charset=utf-8><title>S.E.R.O.S.</title><p>{_html.escape(msg)}</p><p><a href=\"/\">Volver al Prefacturador</a></p>", status_code=503)
+    return await call_next(request)
 
 
 @app.exception_handler(ValueError)
@@ -198,7 +240,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "27/12/2026 · 64"
+VERSION = "27/12/2026 · 65"
 
 
 @app.get("/api/health")
@@ -2669,6 +2711,8 @@ def _index_con_version():
 
 
 _INDEX = _index_con_version()
+if seros_app is not None:
+    app.mount("/seros", seros_app.app, name="seros")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 

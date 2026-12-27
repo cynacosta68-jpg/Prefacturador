@@ -180,9 +180,13 @@ async function iniciar() {
     const r = S.me.resumen[k];
     return `<button data-os="${k}"><strong>${NOMBRES[k]}</strong><small>${esc(S.me.obras[k].nombre)}</small>
       <span class="datos"><span><b>${miles(r.prefact)}</b>en pre-facturación</span><span><b>${miles(r.facturacion)}</b>en facturación</span><span><b>${miles(r.templates)}</b>templates</span></span></button>`;
-  }).join("") + (factura ? `<button data-portal="1"><strong>Portal de presentación</strong><small>Contactos, portales y modalidad de presentación de cada financiador</small>
+  }).join("") + `<button data-seros="1"><strong>S.E.R.O.S.</strong><small>Reportes de Conexia: Ambulatorio y Prácticas</small>
+      <span class="datos" id="menuSEROS"><span>Descarga, control de totales y template EVWEB</span></span></button>` + (factura ? `<button data-portal="1"><strong>Portal de presentación</strong><small>Contactos, portales y modalidad de presentación de cada financiador</small>
       <span class="datos"><span>Presentación a las obras sociales</span></span></button>` : "");
-  $$("#tarjetasOS button").forEach(b => b.onclick = () => b.dataset.portal ? abrir(null, "financiadores") : abrir(b.dataset.os, "padron"));
+  $$("#tarjetasOS button").forEach(b => b.onclick = () => b.dataset.seros ? (location.href = "/seros/") : b.dataset.portal ? abrir(null, "financiadores") : abrir(b.dataset.os, "padron"));
+  fetch("/seros/api/practicas/contadores", { credentials: "same-origin" }).then(r => r.ok ? r.json() : null).then(c => { const m = $("#menuSEROS"); if (!c || !m) return;
+    const n = e => Object.values(c.practicas).reduce((s, t) => s + (t[e] || 0), 0);
+    m.innerHTML = `<span><b>${miles(n("PENDIENTE"))}</b>por revisar</span><span><b>${miles(n("APROBADA"))}</b>a emitir</span><span><b>${miles(n("EMITIDA"))}</b>emitidas</span>`; }).catch(() => {});
   if (S.me.debe_cambiar) cambiarClave(true);
 }
 

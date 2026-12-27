@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>S.E.R.O.S. · Pre-facturación</title>
+  <link rel="stylesheet" href="/seros/static/css/app.css">
+</head>
+<body>
+  <!-- Login -->
+  <main id="login" class="login" hidden>
+    <form id="login-form" class="login__card" autocomplete="on">
+      <div class="brand brand--dark">
+        <span class="brand__mark" aria-hidden="true"></span>
+        <div><strong>SEROS</strong><small>Facturación EVWEB</small></div>
+      </div>
+      <label>Usuario<input name="usuario" autocomplete="username" required></label>
+      <label>Clave<input name="clave" type="password" autocomplete="current-password" required></label>
+      <p class="form-error" id="login-error" role="alert"></p>
+      <button class="btn btn--primary" type="submit">Ingresar</button>
+    </form>
+  </main>
+
+  <!-- App -->
+  <div id="app" class="app" hidden>
+    <nav class="rail" aria-label="Secciones">
+      <div class="brand">
+        <span class="brand__mark" aria-hidden="true"></span>
+        <div><strong>S.E.R.O.S.</strong><small>Pre-facturación · EVWEB</small></div>
+      </div>
+      <a href="/" class="rail__volver">← Volver al Prefacturador</a>
+      <a href="#/inicio" data-nav="inicio">Inicio</a>
+      <a href="#/usuarios" data-nav="usuarios">Usuarios</a>
+      <a href="#/facturacion" data-nav="facturacion">Facturación</a>
+      <a href="#/administracion" data-nav="administracion">Administración de prácticas <span class="rail__count" data-count="pendientes"></span></a>
+      <a href="#/emitir" data-nav="emitir">Facturación a emitir <span class="rail__count" data-count="aprobadas"></span></a>
+      <a href="#/repositorios" data-nav="repositorios">Repositorios</a>
+      <a href="#/historial" data-nav="historial">Historial</a>
+      <div class="rail__foot">
+        <span id="whoami"></span><small id="version-ui" class="version-ui"></small>
+        <button class="linklike" data-action="logout">Volver al menú</button>
+      </div>
+    </nav>
+
+    <div class="main">
+      <header class="topbar">
+        <h1 id="titulo">Inicio</h1>
+        <div class="topbar__tools">
+          <label class="periodo">Período
+            <input type="month" id="periodo" required>
+          </label>
+          <span class="job-pill" id="job-pill" hidden></span>
+        </div>
+      </header>
+      <section id="vista" class="vista" aria-live="polite"></section>
+    </div>
+  </div>
+
+  <!-- Panel lateral (edición) -->
+  <aside id="drawer" class="drawer" hidden aria-modal="true" role="dialog">
+    <div class="drawer__panel">
+      <header class="drawer__head"><h2 id="drawer-titulo"></h2>
+        <button class="icon-btn" data-action="cerrar-drawer" aria-label="Cerrar">✕</button></header>
+      <div id="drawer-cuerpo" class="drawer__body"></div>
+    </div>
+  </aside>
+
+  <!-- Modal -->
+  <div id="modal" class="modal" hidden role="dialog" aria-modal="true">
+    <div class="modal__card">
+      <header class="modal__head"><h2 id="modal-titulo"></h2>
+        <button class="icon-btn" data-action="cerrar-modal" aria-label="Cerrar">✕</button></header>
+      <div id="modal-cuerpo" class="modal__body"></div>
+      <footer id="modal-pie" class="modal__foot"></footer>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="assertive"></div>
+  <script src="/seros/static/js/app.js"></script>
+</body>
+</html>
