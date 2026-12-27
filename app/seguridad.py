@@ -115,7 +115,7 @@ def ingresar(usuario, clave, ip):
 def sesion(token):
     if not token:
         return None
-    s = db.q1("SELECT s.token, s.creado, s.visto, u.usuario, u.nombre, u.rol, u.debe_cambiar FROM sesiones s "
+    s = db.q1("SELECT s.token, s.creado, s.visto, u.usuario, u.nombre, u.rol, u.debe_cambiar, u.modulos FROM sesiones s "
               "JOIN usuarios u ON u.usuario=s.usuario WHERE s.token=? AND u.activo=1", (_h(token),))
     t = time.time()
     if not s or t - s["creado"] > SESSION_HOURS * 3600 or t - s["visto"] > IDLE_MINUTES * 60:

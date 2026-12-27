@@ -152,7 +152,7 @@ async function iniciar() {
   pantalla("inicio");
   $("#quien").textContent = `${S.me.nombre || S.me.usuario} · ${ROLES[S.me.rol] || S.me.rol}`;
   // El operador de Atención al socio no entra a la facturación: no ve esa tarjeta
-  const factura = S.me.rol !== "atencion";
+  const ve = m => S.me.modulos.includes(m), factura = ve("prefact");
   if (!factura) S.inicioVista = "menu";
   const enPre = S.inicioVista === "prefact";
   $("#iniMenu").classList.toggle("oculto", enPre);
@@ -161,21 +161,21 @@ async function iniciar() {
   const tot = Object.values(S.me.resumen).reduce((a, r) => ({ p: a.p + r.prefact, f: a.f + r.facturacion }), { p: 0, f: 0 });
   $("#tarjetasMenu").innerHTML = (factura ? `<button data-menu="prefact"><strong>Pre-facturación</strong><small>Facturación a las obras sociales y Portal de presentación</small>
       <span class="datos"><span><b>${miles(tot.p)}</b>en pre-facturación</span><span><b>${miles(tot.f)}</b>en facturación</span></span></button>` : "")
-    + `<button data-menu="atencion"><strong>Atención al socio</strong><small>Consultas, reclamos, avisos y devoluciones${S.me.atencion_gestiona ? "" : " · solo consulta"}</small>
-      <span class="datos" id="menuAS"><span><b>—</b>tickets abiertos</span><span><b>—</b>vencidos</span></span></button>
-    ${factura ? `<button data-menu="factprof"><strong>Facturación a profesionales</strong><small>Facturas individuales que exigen MEDIFE, SWISS MEDICAL, OSDE y SEROS</small>
+    + (ve("atencion") ? `<button data-menu="atencion"><strong>Atención al socio</strong><small>Consultas, reclamos, avisos y devoluciones${S.me.atencion_gestiona ? "" : " · solo consulta"}</small>
+      <span class="datos" id="menuAS"><span><b>—</b>tickets abiertos</span><span><b>—</b>vencidos</span></span></button>` : "") + `
+    ${ve("factprof") ? `<button data-menu="factprof"><strong>Facturación a profesionales</strong><small>Facturas individuales que exigen MEDIFE, SWISS MEDICAL, OSDE y SEROS</small>
       <span class="datos" id="menuFP"><span><b>—</b>por conseguir</span><span><b>—</b>para presentar</span></span></button>` : ""}
-    <button data-menu="tareas"><strong>Seguimiento de tareas</strong><small>Tareas del equipo, vencimientos y ranking</small>
-      <span class="datos" id="menuTA"><span><b>—</b>tareas mías</span><span><b>—</b>vencidas</span></span></button>`;
+    ${ve("tareas") ? `<button data-menu="tareas"><strong>Seguimiento de tareas</strong><small>Tareas del equipo, vencimientos y ranking</small>
+      <span class="datos" id="menuTA"><span><b>—</b>tareas mías</span><span><b>—</b>vencidas</span></span></button>` : ""}`;
   $$("#tarjetasMenu button").forEach(b => b.onclick = () => {
     if (b.dataset.menu === "prefact") { S.inicioVista = "prefact"; iniciar(); }
     else if (b.dataset.menu === "atencion") abrir(null, "as_panel");
     else if (b.dataset.menu === "factprof") { FP.factura = null; abrir(null, "fp_panel"); }
     else abrir(null, "ta_panel");
   });
-  api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span><span><b>${miles(p.novedades.length)}</b>novedades</span>`; }).catch(() => {});
-  api("/api/tareas/yo").then(y => { TA.yo = y; const m = $("#menuTA"); if (m) m.innerHTML = `<span><b>${miles(y.pendientes)}</b>tareas mías</span><span><b>${miles(y.vencidas)}</b>vencidas</span>${y.es_jefe ? `<span><b>${miles(y.solicitudes)}</b>solicitudes</span>` : `<span><b>${miles(y.nuevas)}</b>nuevas</span>`}`; }).catch(() => {});
-  if (factura) api("/api/factprof/resumen").then(p => { const m = $("#menuFP"); if (m) m.innerHTML = `<span><b>${miles(p.pendientes)}</b>por conseguir</span><span><b>${miles(p.confeccionadas)}</b>para presentar</span><span><b>${miles(p.vencidas)}</b>sin respuesta</span>`; }).catch(() => {});
+  if (ve("atencion")) api("/api/atencion/panel").then(p => { const m = $("#menuAS"); if (m) m.innerHTML = `<span><b>${miles(p.abiertos)}</b>tickets abiertos</span><span><b>${miles(p.vencidos)}</b>vencidos</span><span><b>${miles(p.novedades.length)}</b>novedades</span>`; }).catch(() => {});
+  if (ve("tareas")) api("/api/tareas/yo").then(y => { TA.yo = y; const m = $("#menuTA"); if (m) m.innerHTML = `<span><b>${miles(y.pendientes)}</b>tareas mías</span><span><b>${miles(y.vencidas)}</b>vencidas</span>${y.es_jefe ? `<span><b>${miles(y.solicitudes)}</b>solicitudes</span>` : `<span><b>${miles(y.nuevas)}</b>nuevas</span>`}`; }).catch(() => {});
+  if (ve("factprof")) api("/api/factprof/resumen").then(p => { const m = $("#menuFP"); if (m) m.innerHTML = `<span><b>${miles(p.pendientes)}</b>por conseguir</span><span><b>${miles(p.confeccionadas)}</b>para presentar</span><span><b>${miles(p.vencidas)}</b>sin respuesta</span>`; }).catch(() => {});
   $("#tarjetasOS").innerHTML = Object.keys(NOMBRES).filter(k => S.me.obras[k]).map(k => {
     const r = S.me.resumen[k];
     return `<button data-os="${k}"><strong>${NOMBRES[k]}</strong><small>${esc(S.me.obras[k].nombre)}</small>
@@ -1409,32 +1409,45 @@ VISTAS.archivo = async () => {
 
 VISTAS.usuarios = async () => {
   $("#subtitulo").textContent = "Cada persona debe tener su propio usuario: la auditoría registra quién hizo cada cosa.";
-  const { filas } = await api("/api/usuarios");
+  const { filas, modulos, modulos_rol } = await api("/api/usuarios");
   $("#vista").innerHTML = `<div class="barra"><button class="btn primario" id="uNuevo">+ Nuevo usuario</button></div>
     ${tabla([{ k: "usuario", t: "Usuario" }, { k: "nombre", t: "Nombre" }, { k: "rol", t: "Rol", f: f => esc(ROLES[f.rol] || f.rol) }, { k: "mail", t: "Mail" },
+      { k: "modulos", t: "Módulos", f: f => f.rol === "admin" || f.modulos.length === modulos_rol[f.rol].length ? "Todos" + (f.rol === "atencion" ? " los de su rol" : "") : esc(f.modulos.map(m => modulos[m]).join(" · ")) },
       { k: "activo", t: "Estado", f: f => f.activo ? `<span class="et ok">Activo</span>` : `<span class="et mal">Inactivo</span>` },
       { k: "ultimo_ingreso", t: "Último ingreso" }, { k: "creado", t: "Creado" }], filas,
-      { acciones: f => `<button class="btn mini ico-solo" data-ed="${f.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>` })}`;
+      { acciones: f => `<button class="btn mini ico-solo" data-ed="${f.id}" title="Editar" aria-label="Editar">${ICO_LAPIZ}</button>${f.usuario === S.me.usuario ? "" : ` <button class="btn mini peligro" data-del="${f.id}">Eliminar</button>`}` })}`;
   const form = f => {
     modal(`<h3>${f ? "Editar usuario " + esc(f.usuario) : "Nuevo usuario"}</h3><form id="fu"><div class="rejilla">
       ${f ? "" : `<label>Usuario<input name="usuario" required autocomplete="off"></label>`}
       <label>Nombre<input name="nombre" value="${esc(f ? f.nombre : "")}"></label>
       <label>Rol<select name="rol">${Object.entries(ROLES).filter(([k]) => k !== "admin").concat([["admin", ROLES.admin]]).map(([k, n]) => `<option value="${k}" ${f && f.rol === k ? "selected" : ""}>${n}</option>`).join("")}</select></label>
-      <label>Mail (para las alertas de Atención al socio)<input name="mail" type="email" value="${esc(f ? f.mail || "" : "")}"></label>
+      <label>Mail (para las alertas y avisos de tareas)<input name="mail" type="email" value="${esc(f ? f.mail || "" : "")}"></label>
       ${f ? `<label>Estado<select name="activo"><option value="1">Activo</option><option value="" ${f.activo ? "" : "selected"}>Inactivo</option></select></label>` : ""}
       <label>${f ? "Nueva contraseña (vacío = no cambiar)" : "Contraseña inicial"}<input name="clave" type="password" autocomplete="new-password" ${f ? "" : "required"}></label></div>
+      <fieldset class="uMods"><legend>Módulos que ve</legend>${Object.entries(modulos).map(([k, n]) => `<label><input type="checkbox" name="mod" value="${k}" ${!f || f.modulos.includes(k) ? "checked" : ""}> ${esc(n)}</label>`).join("")}
+        <p class="suave" id="uModNota"></p></fieldset>
       <p class="suave">Mínimo 10 caracteres con letras y números. La persona deberá cambiarla en su primer ingreso.</p>
       <p class="suave"><b>Operador de facturación:</b> trabaja la pre-facturación y solo consulta Atención al socio. <b>Operador de Atención al socio:</b> gestiona Atención al socio y no entra a la facturación. <b>Administrador:</b> ve y gestiona todo.</p>
       <div class="pie"><button type="button" class="btn" data-cerrar>Cancelar</button><button class="btn primario">Guardar</button></div></form>`);
+    const fu = $("#fu"), cajas = $$("#fu [name=mod]");
+    const segunRol = () => { const r = fu.rol.value; cajas.forEach(c => { const ok = modulos_rol[r].includes(c.value); c.disabled = r === "admin" || !ok; if (r === "admin") c.checked = true; else if (!ok) c.checked = false; });
+      $("#uModNota").textContent = r === "admin" ? "El administrador ve siempre todos los módulos." : r === "atencion" ? "El operador de Atención al socio no entra a la facturación: solo se le pueden habilitar Atención al socio y Seguimiento de tareas." : "Destildá los módulos que esta persona no debe ver."; };
+    fu.rol.onchange = () => { cajas.forEach(c => c.checked = true); segunRol(); }; segunRol();
     $("#fu").onsubmit = async e => {
       e.preventDefault();
       const d = Object.fromEntries(new FormData(e.target));
+      delete d.mod; d.modulos = cajas.filter(c => c.checked && !c.disabled).map(c => c.value);
       if (f) d.activo = !!d.activo;
       try { await api(f ? "/api/usuarios/" + f.id : "/api/usuarios", { method: f ? "PUT" : "POST", json: d }); cerrarModal(); toast("Guardado"); VISTAS.usuarios(); } catch (err) { fallo(err); }
     };
   };
   $("#uNuevo").onclick = () => form(null);
   $$("[data-ed]").forEach(b => b.onclick = () => form(filas.find(f => f.id === +b.dataset.ed)));
+  $$("[data-del]").forEach(b => b.onclick = async () => {
+    const f = filas.find(x => x.id === +b.dataset.del);
+    if (!await confirmar(`¿Eliminar el usuario ${f.usuario}${f.nombre ? " (" + f.nombre + ")" : ""}? No va a poder ingresar más. Lo que hizo queda en la auditoría.`, "Eliminar", "peligro")) return;
+    try { await api("/api/usuarios/" + f.id, { method: "DELETE" }); toast("Usuario eliminado"); VISTAS.usuarios(); } catch (err) { fallo(err); }
+  });
 };
 
 /* ───────────── Portal de Financiadores ───────────── */

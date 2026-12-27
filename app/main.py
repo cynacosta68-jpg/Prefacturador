@@ -107,11 +107,41 @@ def usuario_actual(request: Request):
     libres = ("/api/me", "/api/mi-clave", "/api/logout")
     if ses["debe_cambiar"] and request.url.path not in libres:
         raise HTTPException(403, "Tenés que cambiar tu contraseña antes de continuar.")
-    # El operador de Atención al socio solo usa su sección: no entra a la facturación ni a los portales
-    if ses["rol"] == "atencion" and not (request.url.path in libres or request.url.path.startswith(("/api/atencion/", "/api/tareas/"))):
-        raise HTTPException(403, "Tu usuario solo tiene acceso a Atención al socio y a Seguimiento de tareas.")
+    # Cada usuario entra solo a los módulos que tiene habilitados (los de su rol, o los que le tildó el administrador)
+    mods = modulos_de(ses["rol"], ses.get("modulos"))
+    if request.url.path not in libres:
+        ruta = request.url.path
+        mod = next((m for m, pre in (("atencion", "/api/atencion/"), ("tareas", "/api/tareas/"), ("factprof", "/api/factprof/")) if ruta.startswith(pre)), "prefact")
+        if mod not in mods:
+            raise HTTPException(403, f"Tu usuario no tiene habilitado el módulo {MODULOS[mod]}.")
     return {"usuario": ses["usuario"], "nombre": ses["nombre"], "rol": ses["rol"], "ip": _ip(request),
-            "debe_cambiar": bool(ses["debe_cambiar"])}
+            "debe_cambiar": bool(ses["debe_cambiar"]), "modulos": mods}
+
+
+MODULOS = {"prefact": "Pre-facturación", "atencion": "Atención al socio", "factprof": "Facturación a profesionales", "tareas": "Seguimiento de tareas"}
+# El operador de Atención al socio no entra a la facturación ni a los portales, se tilde lo que se tilde
+MODULOS_ROL = {"admin": tuple(MODULOS), "operador": tuple(MODULOS), "atencion": ("atencion", "tareas")}
+
+
+def modulos_de(rol, guardado):
+    """Módulos que ve un usuario: los de su rol, recortados a los que le tildó el administrador. El administrador ve todos."""
+    del_rol = MODULOS_ROL.get(rol, ())
+    if rol == "admin" or guardado is None:
+        return list(del_rol)
+    elegidos = {m for m in str(guardado).split(",") if m}
+    return [m for m in del_rol if m in elegidos]
+
+
+def _modulos_txt(rol, pedido):
+    """Lo que se guarda: None si quedan todos los del rol; si no, la lista elegida (dentro de lo que el rol permite)."""
+    if rol == "admin" or pedido is None:
+        return None
+    if not isinstance(pedido, list):
+        raise ValueError("Los módulos no son válidos.")
+    elegidos = [m for m in MODULOS_ROL[rol] if m in pedido]
+    if not elegidos:
+        raise ValueError("Tildá al menos un módulo: si no debe entrar a ninguno, dejá el usuario inactivo.")
+    return None if len(elegidos) == len(MODULOS_ROL[rol]) else ",".join(elegidos)
 
 
 def solo_admin(u=Depends(usuario_actual)):
@@ -168,7 +198,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "27/12/2026 · 55"
+VERSION = "27/12/2026 · 57"
 
 
 @app.get("/api/health")
@@ -178,9 +208,9 @@ def health():
 
 @app.get("/api/me")
 def me(u=Auth):
-    base = {"usuario": u["usuario"], "nombre": u["nombre"], "rol": u["rol"], "debe_cambiar": u["debe_cambiar"],
+    base = {"usuario": u["usuario"], "nombre": u["nombre"], "rol": u["rol"], "debe_cambiar": u["debe_cambiar"], "modulos": u["modulos"],
             "inactividad_min": seguridad.IDLE_MINUTES, "atencion_gestiona": u["rol"] in ("admin", "atencion")}
-    if u["rol"] == "atencion":
+    if "prefact" not in u["modulos"]:
         return {**base, "obras": {}, "links": {}, "resumen": {}}
     return {**base, "obras": logic.OBRAS, "links": LINKS, "resumen": {k: _resumen(k) for k in logic.OBRAS}}
 
@@ -203,7 +233,10 @@ async def mi_clave(request: Request, u=Auth):
 
 @app.get("/api/usuarios")
 def usuarios(u=Admin):
-    return {"filas": db.q("SELECT id,usuario,nombre,rol,mail,activo,creado,ultimo_ingreso,debe_cambiar FROM usuarios ORDER BY usuario")}
+    filas = db.q("SELECT id,usuario,nombre,rol,mail,activo,creado,ultimo_ingreso,debe_cambiar,modulos FROM usuarios ORDER BY usuario")
+    for f in filas:
+        f["modulos"] = modulos_de(f["rol"], f["modulos"])
+    return {"filas": filas, "modulos": MODULOS, "modulos_rol": MODULOS_ROL}
 
 
 @app.post("/api/usuarios")
@@ -220,8 +253,8 @@ async def usuario_alta(request: Request, u=Admin):
     if db.q1("SELECT 1 x FROM usuarios WHERE usuario=?", (usuario,)):
         raise ValueError("Ya existe un usuario con ese nombre.")
     with db.tx() as c:
-        c.execute("INSERT INTO usuarios(usuario,nombre,rol,clave,debe_cambiar,creado,mail) VALUES (?,?,?,?,1,?,?)",
-                  (usuario, str(d.get("nombre", "")).strip()[:80], rol, seguridad.hash_clave(d["clave"]), seguridad.ahora_txt(), mail))
+        c.execute("INSERT INTO usuarios(usuario,nombre,rol,clave,debe_cambiar,creado,mail,modulos) VALUES (?,?,?,?,1,?,?,?)",
+                  (usuario, str(d.get("nombre", "")).strip()[:80], rol, seguridad.hash_clave(d["clave"]), seguridad.ahora_txt(), mail, _modulos_txt(rol, d.get("modulos"))))
     A(u, "usuario.alta", entidad="usuario", entidad_id=usuario, rol=rol)
     return {"ok": True}
 
@@ -240,21 +273,41 @@ async def usuario_editar(uid: int, request: Request, u=Admin):
     if fila["usuario"] == u["usuario"] and (not activo or rol != "admin"):
         raise ValueError("No podés quitarte a vos mismo el acceso de administrador.")
     cambios = {}
+    mods = _modulos_txt(rol, d["modulos"]) if "modulos" in d else (fila.get("modulos") if rol == fila["rol"] else None)
     with db.tx() as c:
+        if mods != fila.get("modulos"):
+            c.execute("UPDATE usuarios SET modulos=? WHERE id=?", (mods, uid))
+            cambios["modulos"] = modulos_de(rol, mods)
         if rol != fila["rol"] or activo != fila["activo"] or d.get("nombre", fila["nombre"]) != fila["nombre"] or mail != (fila.get("mail") or ""):
             c.execute("UPDATE usuarios SET rol=?, activo=?, nombre=?, mail=? WHERE id=?",
                       (rol, activo, str(d.get("nombre", fila["nombre"]) or "")[:80], mail, uid))
             cambios.update(rol=rol, activo=bool(activo))
-            if rol != fila["rol"]:
-                seguridad.cerrar(usuario=fila["usuario"])   # el rol nuevo rige desde el próximo ingreso
         if d.get("clave"):
             seguridad.validar_clave_nueva(str(d["clave"]), fila["usuario"])
             c.execute("UPDATE usuarios SET clave=?, debe_cambiar=1, fallos=0, bloqueado_hasta=0 WHERE id=?",
                       (seguridad.hash_clave(d["clave"]), uid))
             cambios["clave"] = "restablecida"
-    if not activo or d.get("clave"):
-        seguridad.cerrar(usuario=fila["usuario"])   # cierra sus sesiones abiertas
+    if not activo or d.get("clave") or rol != fila["rol"]:
+        seguridad.cerrar(usuario=fila["usuario"])   # cierra sus sesiones abiertas; el rol nuevo rige desde el próximo ingreso
     A(u, "usuario.modificacion", entidad="usuario", entidad_id=fila["usuario"], **cambios)
+    return {"ok": True}
+
+
+@app.delete("/api/usuarios/{uid}")
+def usuario_eliminar(uid: int, u=Admin):
+    fila = db.q1("SELECT * FROM usuarios WHERE id=?", (uid,))
+    if not fila:
+        raise HTTPException(404, "Usuario inexistente.")
+    if fila["usuario"] == u["usuario"]:
+        raise ValueError("No podés eliminar tu propio usuario.")
+    abiertas = db.scalar("SELECT COUNT(*) FROM ta_tareas WHERE asignado=? AND estado IN ('Nueva','En curso')", (fila["usuario"],))
+    if abiertas:
+        raise ValueError(f"Tiene {abiertas} tarea{'s' if abiertas != 1 else ''} en curso en Seguimiento de tareas: reasignalas o anulalas antes de eliminarlo.")
+    with db.tx() as c:
+        c.execute("DELETE FROM sesiones WHERE usuario=?", (fila["usuario"],))
+        c.execute("DELETE FROM ta_miembros WHERE usuario=?", (fila["usuario"],))
+        c.execute("DELETE FROM usuarios WHERE id=?", (uid,))
+    A(u, "usuario.baja", entidad="usuario", entidad_id=fila["usuario"], nombre=fila["nombre"], rol=fila["rol"])
     return {"ok": True}
 
 

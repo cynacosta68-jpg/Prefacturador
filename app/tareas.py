@@ -38,7 +38,7 @@ CREATE TABLE IF NOT EXISTS ta_solicitudes (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tarea_id INTEGER NOT NULL, tipo TEXT NOT NULL, pide TEXT NOT NULL, fecha TEXT NOT NULL,
     motivo TEXT NOT NULL, tope_pedido TEXT, estado TEXT NOT NULL DEFAULT 'Pendiente', resuelve TEXT, resuelta TEXT, respuesta TEXT
 );
-CREATE TABLE IF NOT EXISTS ta_esquema (fin_id INTEGER PRIMARY KEY, activa INTEGER NOT NULL DEFAULT 1, responsable TEXT, regla TEXT);
+CREATE TABLE IF NOT EXISTS ta_esquema (fin_id INTEGER PRIMARY KEY, activa INTEGER NOT NULL DEFAULT 1, responsable TEXT, regla TEXT, inicio TEXT);
 CREATE TABLE IF NOT EXISTS ta_generadas (periodo TEXT NOT NULL, fin_id INTEGER NOT NULL, tarea_id INTEGER, PRIMARY KEY(periodo, fin_id));
 """
 
@@ -48,6 +48,8 @@ def preparar():
         for s in SCHEMA.split(";"):
             if s.strip():
                 c.execute(s)
+        if "inicio" not in [r[1] for r in c.execute("PRAGMA table_info(ta_esquema)").fetchall()]:
+            c.execute("ALTER TABLE ta_esquema ADD COLUMN inicio TEXT")
         hay = [r[1] for r in c.execute("PRAGMA table_info(ta_tareas)").fetchall()]
         for col, tipo in (("aviso_asig", "INTEGER NOT NULL DEFAULT 1"), ("aviso_venc", "INTEGER NOT NULL DEFAULT 0")):   # las que ya existían no se avisan como nuevas
             if col not in hay:
@@ -666,6 +668,16 @@ def tope_ciclo(regla, inicio, fer):
     return _habil_anterior(date(y, m, min(n, calendar.monthrange(y, m)[1])), fer)
 
 
+def empieza(modo, inicio, fer):
+    """Cuándo empieza a correr la tarea: el 25, o el primer día hábil del mes siguiente si el período abarca el mes completo."""
+    if modo != "habil1":
+        return inicio
+    d = date(inicio.year + (inicio.month == 12), inicio.month % 12 + 1, 1)
+    while not _habil(d, fer):
+        d += timedelta(days=1)
+    return d
+
+
 def ciclo(hoy=None):
     """El día 25 en que empezó el proceso vigente."""
     hoy = hoy or date.today()
@@ -699,9 +711,12 @@ def esquema(hoy=None):
         regla = e.get("regla") or _regla_de_texto(f["plazo"])
         m = usuarios.get(e.get("responsable") or "") or pp.get(_clave(f["ref_principal"] or ""))
         sup = pp.get(_clave(f["ref_suplente"] or ""))
+        # Con tope en días hábiles del mes siguiente (OSDE, SEROS) el período es el mes completo: corre desde el primer día hábil
+        modo = e.get("inicio") or ("habil1" if regla.startswith("habil") else "25")
         filas.append({"id": f["id"], "nombre": f["nombre"], "activa": bool(e.get("activa", 1)), "referente": f["ref_principal"] or "", "suplente": f["ref_suplente"] or "",
                       "suplente_usuario": sup["usuario"] if sup else "", "responsable": m["usuario"] if m else "", "responsable_nombre": m["persona"] if m else "",
-                      "fijado": bool(e.get("responsable")), "plazo": f["plazo"] or "", "regla": regla, "regla_txt": _regla_txt(regla) if regla else "",
+                      "fijado": bool(e.get("responsable")), "plazo": f["plazo"] or "", "regla": regla, "inicio": modo,
+                      "empieza": empieza(modo, ini, fer).isoformat(), "empieza_txt": "Primer día hábil del mes siguiente" if modo == "habil1" else "Día 25", "regla_txt": _regla_txt(regla) if regla else "",
                       "tope": tope_ciclo(regla, ini, fer).isoformat() if regla else "", "tope_prox": tope_ciclo(regla, prox, fer).isoformat() if regla else ""})
     return {"filas": filas, "inicio": ini.isoformat(), "proximo": prox.isoformat(), "periodo": ini.strftime("%m/%Y"),
             "equipo": [{"usuario": m["usuario"], "persona": m["persona"], "area": m["area"]} for m in sorted(usuarios.values(), key=lambda m: m["persona"])],
@@ -721,12 +736,13 @@ def guardar_esquema(fid, d, u):
     regla = _txt(d.get("regla"), 20)
     if regla and not _regla_valida(regla):
         raise ValueError("El tope no es válido.")
+    modo = d.get("inicio") if d.get("inicio") in ("25", "habil1") else None
     resp = _txt(d.get("responsable"), 80)
     if resp and not db.q1("SELECT 1 FROM ta_miembros WHERE usuario=?", (resp,)):
         raise ValueError("La persona elegida no está en el equipo de tareas.")
     with db.tx() as c:
-        c.execute("INSERT INTO ta_esquema(fin_id, activa, responsable, regla) VALUES (?,?,?,?) ON CONFLICT(fin_id) DO UPDATE SET activa=excluded.activa, responsable=excluded.responsable, regla=excluded.regla",
-                  (fid, 1 if d.get("activa", True) else 0, resp or None, regla or None))
+        c.execute("INSERT INTO ta_esquema(fin_id, activa, responsable, regla, inicio) VALUES (?,?,?,?,?) ON CONFLICT(fin_id) DO UPDATE SET activa=excluded.activa, responsable=excluded.responsable, regla=excluded.regla, inicio=excluded.inicio",
+                  (fid, 1 if d.get("activa", True) else 0, resp or None, regla or None, modo))
     return {"id": fid, "activa": bool(d.get("activa", True)), "regla": regla, "responsable": resp, "creadas": generar_mensuales()}
 
 
@@ -736,7 +752,17 @@ def generar_mensuales(hoy=None):
     per = ini.strftime("%Y-%m")
     hechas = {g["fin_id"] for g in db.q("SELECT fin_id FROM ta_generadas WHERE periodo=?", (per,))}
     filas = esquema(hoy)["filas"]
-    faltan = [f for f in filas if f["activa"] and f["responsable"] and f["regla"] and f["id"] not in hechas]
+    dia = (hoy or date.today()).isoformat()
+    faltan = [f for f in filas if f["activa"] and f["responsable"] and f["regla"] and f["id"] not in hechas and f["empieza"] <= dia]
+    # Si cambió cuándo empieza, se corrige en las tareas del proceso vigente que siguen con quien las recibió
+    inicios = {f["id"]: f["empieza"] for f in filas}
+    mov = [t for t in db.q(f"SELECT t.id, t.fin_id, t.creada FROM ta_tareas t JOIN ta_generadas g ON g.tarea_id=t.id WHERE g.periodo=? AND t.origen_id IS NULL AND t.asignado_por='sistema' AND t.estado IN ({','.join('?' * len(ABIERTAS))})", (per, *ABIERTAS))
+           if inicios.get(t["fin_id"]) and inicios[t["fin_id"]] != t["creada"][:10]]
+    if mov:
+        with db.tx() as c:
+            for t in mov:
+                c.execute("UPDATE ta_tareas SET creada=? WHERE id=?", (inicios[t["fin_id"]] + " 00:00:00", t["id"]))
+                _evento(c, t["id"], "sistema", "Inicio corregido", f"Según el esquema mensual: empieza a correr el {_dma(inicios[t['fin_id']])}")
     # Si cambió el tope del esquema, se corrige en las tareas del proceso vigente a las que nadie les tocó el tope
     topes = {f["id"]: f["tope"] for f in filas if f["tope"]}
     viejas = [t for t in db.q(f"SELECT t.id, t.fin_id, t.tope FROM ta_tareas t JOIN ta_generadas g ON g.tarea_id=t.id WHERE g.periodo=? AND t.tope=t.tope_original AND t.estado IN ({','.join('?' * len(ABIERTAS))})", (per, *ABIERTAS))
@@ -754,9 +780,9 @@ def generar_mensuales(hoy=None):
                 continue
             tid, _ = _alta(c, f"Facturación {f['nombre']} · {ini.strftime('%m/%Y')}"[:160],
                            "Tarea mensual del proceso de facturación: cargar las prestaciones, dejarlas aprobadas, emitir la factura y presentarla a la obra social. Se finaliza al presentar en el portal, no al emitir la factura.",
-                           f["responsable"], "sistema", f["tope"], "Mensual", creada=f"{ini.isoformat()} 00:00:00", fin_id=f["id"], os=f["nombre"], periodo=ini.strftime("%m/%Y"))
+                           f["responsable"], "sistema", f["tope"], "Mensual", creada=f"{f['empieza']} 00:00:00", fin_id=f["id"], os=f["nombre"], periodo=ini.strftime("%m/%Y"))
             c.execute("INSERT INTO ta_generadas(periodo, fin_id, tarea_id) VALUES (?,?,?)", (per, f["id"], tid))
-            _evento(c, tid, "sistema", "Asignada", f"Esquema mensual · empieza el {_dma(ini)} · tope {_dma(f['tope'])}")
+            _evento(c, tid, "sistema", "Asignada", f"Esquema mensual · empieza el {_dma(f['empieza'])} · tope {_dma(f['tope'])}")
     return len(faltan)
 
 

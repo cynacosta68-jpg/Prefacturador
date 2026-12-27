@@ -143,6 +143,8 @@ def preparar():
                     c.execute(f"ALTER TABLE {tabla} ADD COLUMN {col} TEXT")
         if "mail" not in [r[1] for r in c.execute("PRAGMA table_info(usuarios)").fetchall()]:
             c.execute("ALTER TABLE usuarios ADD COLUMN mail TEXT")     # para la alerta de tickets por vencer
+        if "modulos" not in [r[1] for r in c.execute("PRAGMA table_info(usuarios)").fetchall()]:
+            c.execute("ALTER TABLE usuarios ADD COLUMN modulos TEXT")  # módulos que ve; vacío = todos los de su rol
         if not c.execute("SELECT 1 FROM as_areas LIMIT 1").fetchone():
             c.executemany("INSERT INTO as_areas(nombre) VALUES (?)", [(a,) for a in AREAS_INICIALES])
         if not c.execute("SELECT 1 FROM as_config WHERE clave='feriados_iniciales'").fetchone():

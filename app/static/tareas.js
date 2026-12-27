@@ -195,30 +195,32 @@ async function taDePersona(usuario, nombre, volver) {
 /* ───────────── Esquema mensual de facturación ───────────── */
 
 VISTAS.ta_esquema = async () => {
-  $("#subtitulo").textContent = "El día 25 de cada mes se asignan solas las tareas de facturación, con el tope de cada obra social.";
+  $("#subtitulo").textContent = "Las tareas de facturación se asignan solas todos los meses, con el inicio y el tope de cada obra social.";
   await taYo();
   const e = await api("/api/tareas/esquema"), sinU = e.filas.filter(f => f.activa && !f.responsable).length, sinR = e.filas.filter(f => f.activa && !f.regla).length;
   $("#vista").innerHTML = `<div class="aviso info">Proceso vigente: empezó el ${taDia(e.inicio)} (período ${esc(e.periodo)}) y ya tiene ${e.generadas} tarea${e.generadas === 1 ? "" : "s"} asignada${e.generadas === 1 ? "" : "s"}. El próximo empieza el ${taDia(e.proximo)}.
+      Las obras sociales cuyo período abarca el mes completo (OSDE, SEROS) empiezan a correr el primer día hábil del mes siguiente: la tarea se asigna ese día.
       La tarea se finaliza al presentar en el portal de la obra social. Si el tope cae en fin de semana o feriado, se adelanta al día hábil anterior.</div>
     ${sinU ? `<div class="aviso">${sinU} obra${sinU === 1 ? "" : "s"} social${sinU === 1 ? "" : "es"} activa${sinU === 1 ? "" : "s"} sin responsable con usuario: no se le${sinU === 1 ? "" : "s"} genera tarea hasta vincular al referente en Configuración o elegir un responsable acá.</div>` : ""}
     ${sinR ? `<div class="aviso">${sinR} sin tope reconocible: cargalo con «Modificar».</div>` : ""}
     ${tabla([{ k: "nombre", t: "Obra social", f: f => `<b>${esc(f.nombre)}</b>` },
       { k: "responsable_nombre", t: "Responsable", f: f => f.responsable ? esc(f.responsable_nombre) + (f.fijado ? `<small>Elegido a mano</small>` : "") : `<span class="et mal">Sin usuario</span><small>${esc(f.referente || "Sin referente")}</small>` },
-      { k: "suplente", t: "Suplente", f: f => esc(f.suplente || "—") }, { k: "plazo", t: "Plazo del portal", f: f => esc(f.plazo || "—") },
-      { k: "regla_txt", t: "Tope", f: f => f.regla ? esc(f.regla_txt) : `<span class="et mal">Sin tope</span>` }, { k: "tope", t: "Tope de este proceso", f: f => taDia(f.tope) }, { k: "tope_prox", t: "Tope del próximo", f: f => taDia(f.tope_prox) },
+      { k: "suplente", t: "Suplente", f: f => esc(f.suplente || "—") }, { k: "empieza", t: "Empieza", f: f => `${taDia(f.empieza)}<small>${esc(f.empieza_txt)}</small>` },
+      { k: "tope", t: "Tope de este proceso", f: f => f.regla ? `${taDia(f.tope)}<small>${esc(f.regla_txt)}</small>` : `<span class="et mal">Sin tope</span>` },
       { k: "activa", t: "Genera tarea", f: f => `<span class="et ${f.activa ? "ok" : "gris"}">${f.activa ? "Sí" : "No"}</span>` }],
     e.filas, { vacio: "No hay obras sociales en el Portal de presentación: importá ahí la base de referentes.", acciones: () => `<button class="btn mini">Modificar</button>` })}`;
   $$("#vista tbody .btn").forEach(b => b.onclick = () => { const f = e.filas.find(x => x.id === +b.closest("tr").dataset.id), [k, n] = (f.regla || "dia:10").split(":");
     modal(`<h3>${esc(f.nombre)}</h3><p class="suave">Referente: ${esc(f.referente || "—")} · suplente: ${esc(f.suplente || "—")} · plazo del portal: ${esc(f.plazo || "—")}</p><form id="fTa"><div class="rejilla">
       <label>Genera tarea todos los meses<select name="activa"><option value="1" ${f.activa ? "selected" : ""}>Sí</option><option value="" ${f.activa ? "" : "selected"}>No (inactiva)</option></select></label>
       <label>Responsable<select name="responsable"><option value="">El referente principal de la base</option>${e.equipo.map(m => `<option value="${esc(m.usuario)}" ${f.fijado && m.usuario === f.responsable ? "selected" : ""}>${esc(m.persona)}</option>`).join("")}</select></label>
+      <label>Empieza a correr<select name="inicio"><option value="25" ${f.inicio === "25" ? "selected" : ""}>El día 25</option><option value="habil1" ${f.inicio === "habil1" ? "selected" : ""}>El primer día hábil del mes siguiente (período de mes completo)</option></select></label>
       <label>Tope<select name="clase"><option value="dia" ${k === "dia" ? "selected" : ""}>Hasta un día fijo</option><option value="habil" ${k === "habil" ? "selected" : ""}>Un día hábil del mes siguiente</option>
         <option value="ultimo" ${k === "ultimo" ? "selected" : ""}>Último día del mes en que empieza</option><option value="ultimo_sig" ${k === "ultimo_sig" ? "selected" : ""}>Último día del mes siguiente</option></select></label>
       <label id="taNum">Día<input type="number" name="n" min="1" max="31" value="${esc(n || 10)}"></label></div>
       <p class="suave">Un día fijo del 1 al 25 es del mes siguiente al 25 en que empieza; del 26 al 31, del mismo mes. El cambio también corrige la tarea del proceso vigente, salvo que ya tenga una prórroga o un tope cambiado a mano.</p>${AS_PIE("Guardar")}</form>`);
     const fm = $("#fTa"), ver = () => $("#taNum").classList.toggle("oculto", fm.clase.value.startsWith("ultimo")); fm.clase.onchange = ver; ver();
     asEnvio(fm, async v => { const regla = v.clase.startsWith("ultimo") ? v.clase : `${v.clase}:${parseInt(v.n, 10) || 0}`;
-      const r = await api("/api/tareas/esquema/" + f.id, { json: { activa: !!v.activa, responsable: v.responsable, regla } });
+      const r = await api("/api/tareas/esquema/" + f.id, { json: { activa: !!v.activa, responsable: v.responsable, regla, inicio: v.inicio } });
       cerrarModal(); toast(r.creadas ? `Guardado. Se asignaron ${r.creadas} tarea${r.creadas === 1 ? "" : "s"} del proceso vigente.` : "Guardado."); asRecargar(); }); });
 };
 

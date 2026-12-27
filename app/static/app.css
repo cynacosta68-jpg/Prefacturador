@@ -466,4 +466,6 @@ tr.fpTot td{font-weight:700;border-top:2px solid #98a2b3}tr.clic{cursor:pointer}
 .taAcc{margin:14px 0 4px;align-items:center}
 .taSol{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;justify-content:space-between;border-top:1px solid var(--linea);padding:10px 2px}.taSol>div:first-child{flex:1;min-width:260px;overflow-wrap:anywhere}
 .taSol small{display:block;color:var(--suave);font-size:11.5px;margin-top:2px}.taSol .barra{margin:0}#taSols{margin-bottom:14px}
-#taCarga td small{display:block}td select[data-per]{max-width:340px}
+#taCarga td small,#vista .tabla td small{display:block;color:var(--suave);font-size:11.5px}td select[data-per]{max-width:340px}
+.uMods{border:1px solid var(--linea);border-radius:8px;padding:10px 14px;margin:14px 0 0;display:flex;flex-wrap:wrap;gap:6px 22px}.uMods legend{font-size:11px;font-weight:600;color:var(--suave);padding:0 6px}
+.uMods label{display:flex;align-items:center;gap:6px;font-weight:400;text-transform:none;letter-spacing:0;font-size:12.5px;color:var(--tinta)}.uMods p{flex-basis:100%;margin:4px 0 0}
