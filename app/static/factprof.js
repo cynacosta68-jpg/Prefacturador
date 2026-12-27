@@ -102,7 +102,7 @@ function fpAuto(c, k) {
   const det = (a.avisos || []).length || a.diag ? `<details class="suave"><summary>Detalle de la última actualización</summary>${(a.avisos || []).map(x => `<div>${esc(x)}</div>`).join("")}
     ${a.diag ? `<div>Se guardó la pantalla que vio el relevamiento${S.me.rol === "admin" ? `: <a href="/api/factprof/diagnostico/${esc(a.diag)}">descargar diagnóstico</a>` : " (la descarga el administrador)"}.</div>` : ""}</details>` : "";
   if (acc.pausa) return `<div class="aviso">La actualización diaria está en pausa: ${esc(acc.pausa)}</div><p class="suave">${ult}</p>${det}`;
-  return `<p class="suave">${acc.usuario ? (k === "SEROS" ? "Se actualiza sola todos los días con los pagos del mes." : "Se actualiza sola todos los días con las facturas emitidas en el mes.") : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>${det}`;
+  return `<p class="suave">${acc.usuario ? (k === "SEROS" ? "El relevamiento de SEROS es manual: se hace con «Iniciar relevamiento»." : "Se actualiza sola todos los días con las facturas emitidas en el mes.") : k === "SEROS" ? "El relevamiento de SEROS es manual: se hace con «Iniciar relevamiento»." : "La actualización diaria no está activa: el administrador la activa en Configuración."} ${ult}</p>${det}`;
 }
 
 function fpFormRelevar() {
@@ -375,7 +375,7 @@ VISTAS.fp_config = async () => {
   $("#vista").innerHTML = `<div class="tarjeta"><h3>Casilla de salida de los mails</h3>
       <p>${c.mail_configurado ? `Las solicitudes de factura y las presentaciones salen desde <b>${esc(c.mail_desde)}</b>${c.mail_propio ? "" : " (la misma casilla de Atención al socio)"}.` : `<span class="et mal">Sin configurar</span> No hay casilla de salida: no se pueden solicitar facturas ni enviar presentaciones.`}</p>
       <p class="suave">Se cambia en Easypanel, en las variables del servicio: FP_SMTP_USER, FP_SMTP_PASSWORD y, si hace falta, FP_SMTP_FROM, FP_SMTP_HOST y FP_SMTP_PORT. Por seguridad, la contraseña de la casilla no se carga desde la app.</p></div>` + acceso("evweb", "Actualización diaria desde EVWEB", "Con un usuario de EVWEB guardado, todos los días el sistema busca las facturas emitidas en el mes de MEDIFE, SWISS MEDICAL y OSDE y agrega las nuevas con su composición.", "EVWEB", ["MEDIFE", "SWISS", "OSDE"])
-    + acceso("seros", "Actualización diaria desde la extranet de SEROS", "Con un usuario de la extranet del ISSyS guardado, todos los días el sistema recorre los prestadores que no están de baja y agrega los pagos del mes que todavía no tienen comprobante presentado.", "la extranet", ["SEROS"]) + `
+    + acceso("seros", "Usuario de la extranet de SEROS", "El relevamiento de SEROS no se hace solo: se inicia a mano desde «Relevar y seguimiento». Con el usuario de la extranet del ISSyS guardado acá no hace falta escribirlo cada vez.", "la extranet", ["SEROS"]) + `
     ${adm ? `<div class="tarjeta"><h3>Pantallas guardadas por los relevamientos</h3>
       <p class="suave">Cuando un relevamiento no puede leer bien una pantalla de EVWEB o de la extranet, guarda lo que vio. Sirven para ajustar el relevamiento; traen datos reales, así que las descarga solo el administrador.</p>
       ${dg.length ? dg.map(x => `<div><a href="/api/factprof/diagnostico/${esc(x.nombre)}">${esc(x.nombre)}</a> <span class="suave">· ${asFecha(x.fecha.slice(0, 10))} ${esc(x.fecha.slice(11))} · ${x.kb} KB</span></div>`).join("") : `<p class="suave">No hay ninguna guardada.</p>`}</div>` : ""}

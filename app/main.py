@@ -198,7 +198,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "27/12/2026 · 59"
+VERSION = "27/12/2026 · 61"
 
 
 @app.get("/api/health")
@@ -2037,6 +2037,15 @@ async def ta_jefe(tid: int, request: Request, u=Auth):
     return r
 
 
+@app.post("/api/tareas/prioridades")
+async def ta_prioridades(request: Request, u=Auth):
+    d = await request.json()
+    r = tareas.ordenar(u, str(d.get("usuario") or ""), d.get("orden"))
+    if r["cambio"]:
+        A(u, "tareas.prioridades", None, "usuario", r["usuario"], tareas=r["tareas"])
+    return r
+
+
 @app.get("/api/tareas/esquema")
 def ta_esquema(u=Auth):
     tareas._puede_esquema(u)
@@ -2308,7 +2317,7 @@ def _fp_auto_bucle():
         try:
             if datetime.now().hour >= FP_AUTO_HORA:
                 _fp_auto_una_vez()
-                _fp_auto_seros()
+                # SEROS no se releva solo: se hace a mano con «Iniciar relevamiento», para revisar qué entra
         except Exception:
             traceback.print_exc()
 

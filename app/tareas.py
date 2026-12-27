@@ -28,7 +28,7 @@ CREATE TABLE IF NOT EXISTS ta_tareas (
     id INTEGER PRIMARY KEY AUTOINCREMENT, numero TEXT UNIQUE NOT NULL, titulo TEXT NOT NULL, detalle TEXT, area TEXT NOT NULL,
     tipo TEXT NOT NULL DEFAULT 'Puntual', fin_id INTEGER, os TEXT, periodo TEXT,
     asignado TEXT NOT NULL, asignado_por TEXT NOT NULL, creada TEXT NOT NULL, tope TEXT NOT NULL, tope_original TEXT NOT NULL,
-    estado TEXT NOT NULL DEFAULT 'Nueva', paso INTEGER NOT NULL DEFAULT 0, vista TEXT, reservada INTEGER NOT NULL DEFAULT 0, aviso_asig INTEGER NOT NULL DEFAULT 1, aviso_venc INTEGER NOT NULL DEFAULT 0,
+    estado TEXT NOT NULL DEFAULT 'Nueva', paso INTEGER NOT NULL DEFAULT 0, vista TEXT, reservada INTEGER NOT NULL DEFAULT 0, aviso_asig INTEGER NOT NULL DEFAULT 1, aviso_venc INTEGER NOT NULL DEFAULT 0, prioridad INTEGER, urgente INTEGER NOT NULL DEFAULT 0,
     finalizada TEXT, desvio INTEGER, estrellas INTEGER, duracion INTEGER, cierre TEXT, origen_id INTEGER
 );
 CREATE INDEX IF NOT EXISTS ta_tareas_asig ON ta_tareas(asignado, estado);
@@ -51,7 +51,10 @@ def preparar():
         if "inicio" not in [r[1] for r in c.execute("PRAGMA table_info(ta_esquema)").fetchall()]:
             c.execute("ALTER TABLE ta_esquema ADD COLUMN inicio TEXT")
         hay = [r[1] for r in c.execute("PRAGMA table_info(ta_tareas)").fetchall()]
-        for col, tipo in (("aviso_asig", "INTEGER NOT NULL DEFAULT 1"), ("aviso_venc", "INTEGER NOT NULL DEFAULT 0")):   # las que ya existían no se avisan como nuevas
+        for col in ("orden_fecha", "orden_por"):
+            if col not in [r[1] for r in c.execute("PRAGMA table_info(ta_miembros)").fetchall()]:
+                c.execute(f"ALTER TABLE ta_miembros ADD COLUMN {col} TEXT")
+        for col, tipo in (("aviso_asig", "INTEGER NOT NULL DEFAULT 1"), ("aviso_venc", "INTEGER NOT NULL DEFAULT 0"), ("prioridad", "INTEGER"), ("urgente", "INTEGER NOT NULL DEFAULT 0")):   # las que ya existían no se avisan como nuevas
             if col not in hay:
                 c.execute(f"ALTER TABLE ta_tareas ADD COLUMN {col} {tipo}")
 
@@ -165,7 +168,7 @@ def yo(u):
          "vencidas": sum(_d(t["tope"]) < hoy for t in mias), "solicitudes": 0}
     if r["es_jefe"]:
         a = _ambito(u)
-        r["solicitudes"] = db.scalar("SELECT COUNT(*) FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente'" + ("" if a is None else " AND t.area=?"), () if a is None else (a,))
+        r["solicitudes"] = db.scalar("SELECT COUNT(*) FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente' AND s.pide<>?" + ("" if a is None else " AND t.area=?"), (u["usuario"],) if a is None else (u["usuario"], a))
     del fer
     return r
 
@@ -250,8 +253,11 @@ def crear(d, u):
     with db.tx() as c:
         res = bool(d.get("reservada"))
         tid, num = _alta(c, titulo, detalle, asignado, u["usuario"], tope.isoformat(), reservada=res)
-        _evento(c, tid, u["usuario"], "Asignada", f"Tope {_dma(tope)} · " + ("reservada: solo la ve quien la tiene asignada" if res else "compartida con el equipo"))
-    return {"id": tid, "numero": num, "asignado": asignado, "tope": tope.isoformat(), "reservada": res}
+        urg = bool(d.get("urgente"))
+        if urg:
+            c.execute("UPDATE ta_tareas SET urgente=1 WHERE id=?", (tid,))
+        _evento(c, tid, u["usuario"], "Asignada", f"Tope {_dma(tope)} · " + ("reservada: solo la ve quien la tiene asignada" if res else "compartida con el equipo") + (" · urgente" if urg else ""))
+    return {"id": tid, "numero": num, "asignado": asignado, "tope": tope.isoformat(), "reservada": res, "urgente": urg}
 
 
 def _ver(t, fer, hoy, nombres, pend=None):
@@ -284,13 +290,20 @@ def _orden(ts):
     return sorted(ts, key=lambda t: (t["tope"], t["id"]))
 
 
+def _por_prioridad(ts):
+    """El orden que fijó quien asigna; las que todavía no tienen puesto van después, por tope."""
+    return sorted(ts, key=lambda t: (t["prioridad"] is None, t["prioridad"] or 0, t["tope"], t["id"]))
+
+
 def mias(u, estado="pendientes"):
     fer, hoy, nom = atencion.feriados(), date.today(), _nombres()
     if estado == "finalizadas":
         fs = db.q("SELECT * FROM ta_tareas WHERE asignado=? AND estado IN ('Finalizada','Reasignada','Anulada') ORDER BY COALESCE(finalizada, creada) DESC LIMIT 500", (u["usuario"],))
         return {"filas": [_ver(t, fer, hoy, nom) for t in fs]}
     fs = db.q(f"SELECT * FROM ta_tareas WHERE asignado=? AND estado IN ({','.join('?' * len(ABIERTAS))})", (u["usuario"], *ABIERTAS))
-    return {"filas": _orden([_ver(t, fer, hoy, nom, _pendientes()) for t in fs]),
+    m = db.q1("SELECT orden_fecha, orden_por FROM ta_miembros WHERE usuario=?", (u["usuario"],)) or {}
+    return {"filas": _por_prioridad([_ver(t, fer, hoy, nom, _pendientes()) for t in fs]),
+            "orden": {"fecha": m["orden_fecha"], "por": nom.get(m["orden_por"], m["orden_por"])} if m.get("orden_fecha") else None,
             "finalizadas": db.scalar("SELECT COUNT(*) FROM ta_tareas WHERE asignado=? AND estado='Finalizada'", (u["usuario"],)),
             "puntaje": _puntaje_mes(u["usuario"])}
 
@@ -424,7 +437,7 @@ def _reasignar(c, t, nuevo, tope, u, motivo):
     c.execute("UPDATE ta_tareas SET estado='Reasignada', finalizada=?, cierre=? WHERE id=?", (_ahora(), motivo, t["id"]))
     _evento(c, t["id"], u["usuario"], "Reasignada", f"Pasa a {nom.get(nuevo, nuevo)}" + (f" · {motivo}" if motivo else ""))
     nid, num = _alta(c, t["titulo"], t["detalle"], nuevo, u["usuario"], tope, t["tipo"], fin_id=t["fin_id"], os=t["os"], periodo=t["periodo"], origen=t["id"], tope_original=t["tope_original"], reservada=t["reservada"])
-    c.execute("UPDATE ta_tareas SET paso=? WHERE id=?", (t["paso"], nid))
+    c.execute("UPDATE ta_tareas SET paso=?, urgente=? WHERE id=?", (t["paso"], t["urgente"], nid))
     c.execute("UPDATE ta_generadas SET tarea_id=? WHERE tarea_id=?", (nid, t["id"]))
     _evento(c, nid, u["usuario"], "Asignada por reasignación", f"Venía de {nom.get(t['asignado'], t['asignado'])} ({t['numero']}) · tope {_dma(tope)}")
     return nid, num
@@ -441,8 +454,8 @@ def resolver(sid, d, u):
         t = _abierta(c, s["tarea_id"])
         if not _conduce(u, t["area"]):
             raise PermissionError("Solo el jefe o coordinador del área responde las solicitudes.")
-        if t["asignado"] == u["usuario"] and u["rol"] != "admin":
-            raise PermissionError("No podés responder una solicitud tuya: la responde otro jefe o el administrador.")
+        if s["pide"] == u["usuario"] or t["asignado"] == u["usuario"]:
+            raise PermissionError("No podés responder una solicitud tuya: la responde tu superior o el administrador.")
         r = {"id": sid, "numero": t["numero"], "tipo": s["tipo"], "aceptada": aceptar}
         if not aceptar:
             if len(respuesta) < 5:
@@ -491,6 +504,11 @@ def accion_jefe(tid, d, u):
             c.execute("UPDATE ta_solicitudes SET estado='Sin efecto', resuelta=?, respuesta='La tarea se reasignó' WHERE tarea_id=? AND estado='Pendiente'", (_ahora(), tid))
             nid, num = _reasignar(c, t, nuevo, tope.isoformat(), u, motivo)
             r.update(nueva=num, nuevo=nuevo)
+        elif accion == "urgencia":
+            urg = 1 if d.get("urgente") else 0
+            c.execute("UPDATE ta_tareas SET urgente=? WHERE id=?", (urg, tid))
+            _evento(c, tid, u["usuario"], "Marcada como urgente" if urg else "Ya no es urgente", motivo)
+            r["urgente"] = bool(urg)
         elif accion == "visibilidad":
             res = 1 if d.get("reservada") else 0
             c.execute("UPDATE ta_tareas SET reservada=? WHERE id=?", (res, tid))
@@ -567,7 +585,7 @@ def _velar(t, u, conducidas):
     if not t["reservada"] or t["asignado"] == u["usuario"] or conducidas is None or t["area"] in conducidas:
         return t
     return {"id": None, "oculta": True, "titulo": "Tarea reservada", "asignado_nombre": t["asignado_nombre"], "tope": t["tope"], "estado": t["estado"],
-            "abierta": True, "vencida": t["vencida"], "restan": t["restan"], "vence_txt": t["vence_txt"], "creada": t["creada"], "pasos": 0, "paso": 0}
+            "abierta": True, "urgente": t["urgente"], "vencida": t["vencida"], "restan": t["restan"], "vence_txt": t["vence_txt"], "creada": t["creada"], "pasos": 0, "paso": 0}
 
 
 def panel(u, area="", mes=""):
@@ -590,7 +608,7 @@ def panel(u, area="", mes=""):
                             "semana": sum(not t["vencida"] and _d(t["tope"]) <= semana for t in abiertas), "vencidas": sum(t["vencida"] for t in abiertas),
                             "finalizadas": len(del_mes), "en_termino": en_t, "pct": round(en_t / len(del_mes) * 100) if del_mes else None},
             "ranking": rk, "proximas": [_velar(t, u, conducidas) for t in _orden(abiertas)[:10]],
-            "nuevas": [_velar(t, u, conducidas) for t in sorted(nuevas, key=lambda t: (t["asignado_nombre"], t["creada"]))[:40]]}
+            "nuevas": [_velar(t, u, conducidas) for t in sorted(nuevas, key=lambda t: (t["creada"], t["id"]), reverse=True)[:60]]}
 
 
 def gestion(u, area="", mes=""):
@@ -599,8 +617,9 @@ def gestion(u, area="", mes=""):
     area = amb if amb is not None else (area if area in areas else "")
     fer, hoy, mes, abiertas, del_mes, rk = _base(area, mes)
     nom = _nombres()
-    sol = db.q("SELECT s.*, t.numero, t.titulo, t.tope, t.asignado, t.area, t.fin_id FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente'"
-               + ("" if not area else " AND t.area=?") + " ORDER BY s.id", () if not area else (area,))
+    # Las solicitudes propias no se muestran: las responde el superior, nunca quien las pidió
+    sol = db.q("SELECT s.*, t.numero, t.titulo, t.tope, t.asignado, t.area, t.fin_id FROM ta_solicitudes s JOIN ta_tareas t ON t.id=s.tarea_id WHERE s.estado='Pendiente' AND s.pide<>?"
+               + ("" if not area else " AND t.area=?") + " ORDER BY s.id", (u["usuario"],) if not area else (u["usuario"], area))
     sup = _suplentes()
     for s in sol:
         s["pide_nombre"] = nom.get(s["pide"], s["pide"])
@@ -794,17 +813,45 @@ AVISO_DIAS = 2          # se avisa cuando faltan dos días hábiles o menos para
 _candado = threading.Lock()
 
 
-def _mail(para, asunto, intro, tareas, fer, hoy):
+def ordenar(u, usuario, ids):
+    """Quien asigna fija el orden en que la colaboradora tiene que trabajar sus pendientes. Si cambia, se le avisa."""
+    m = db.q1("SELECT * FROM ta_miembros WHERE usuario=?", (usuario,))
+    if not m or not _conduce(u, m["area"]):
+        raise PermissionError("Solo el jefe o coordinador del área ordena las prioridades.")
+    if not isinstance(ids, list):
+        raise ValueError("El orden no es válido.")
+    with db.tx() as c:
+        ab = _por_prioridad([dict(t) for t in c.execute(f"SELECT * FROM ta_tareas WHERE asignado=? AND estado IN ({','.join('?' * len(ABIERTAS))})", (usuario, *ABIERTAS)).fetchall()])
+        por = {t["id"]: t for t in ab}
+        nuevo = [i for i in dict.fromkeys(ids) if i in por] + [t["id"] for t in ab if t["id"] not in ids]
+        antes = [t["id"] for t in ab]
+        if nuevo == antes and all(t["prioridad"] is not None for t in ab):
+            return {"cambio": False, "usuario": usuario, "tareas": len(ab)}
+        for n, tid in enumerate(nuevo, 1):
+            c.execute("UPDATE ta_tareas SET prioridad=? WHERE id=?", (n, tid))
+            if antes.index(tid) + 1 != n:
+                _evento(c, tid, u["usuario"], "Prioridad modificada", f"Pasa del puesto {antes.index(tid) + 1} al {n} de {len(nuevo)}")
+        c.execute("UPDATE ta_miembros SET orden_fecha=?, orden_por=? WHERE usuario=?", (_ahora(), u["usuario"], usuario))
+    if nuevo != antes and usuario != u["usuario"]:
+        mail = db.scalar("SELECT mail FROM usuarios WHERE usuario=? AND activo=1", (usuario,)) or ""
+        if atencion.mail_valido(mail):
+            quien = _nombres().get(u["usuario"], u["usuario"])
+            _mail(mail, "Cambió la prioridad de tus tareas", f"{quien} modificó el orden de prioridad de tus tareas. Trabajalas en este orden:",
+                  [{**por[i], "titulo": ("URGENTE · " if por[i]["urgente"] else "") + por[i]["titulo"]} for i in nuevo], atencion.feriados(), date.today(), True)
+    return {"cambio": True, "usuario": usuario, "tareas": len(nuevo)}
+
+
+def _mail(para, asunto, intro, tareas, fer, hoy, numerar=False):
     def linea(t):
         r = dias_habiles(hoy, _d(t["tope"]), fer)
         cuando = f"venció hace {-r} día{'s' if r != -1 else ''} hábil{'es' if r != -1 else ''}" if r < 0 else "vence hoy" if _d(t["tope"]) == hoy else f"faltan {r} día{'s' if r != 1 else ''} hábil{'es' if r != 1 else ''}"
         return f"{t['titulo']} · tope {_dma(t['tope'])} ({cuando})"
     lineas, url = [linea(t) for t in tareas], os.environ.get("APP_URL", "").strip()
     pie = "Ingresá a la aplicación, sección Seguimiento de tareas → Mis tareas, para gestionarlas."
-    cuerpo = intro + "\n\n" + "\n".join("- " + x for x in lineas) + "\n\n" + pie + (f"\n{url}" if url else "")
+    cuerpo = intro + "\n\n" + "\n".join((f"{n}. " if numerar else "- ") + x for n, x in enumerate(lineas, 1)) + "\n\n" + pie + (f"\n{url}" if url else "")
     h = ('<div style="font-family:Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.5;color:#1f2733;max-width:560px">'
-         f'<p style="margin:0 0 12px">{html.escape(intro)}</p><ul style="margin:0 0 14px;padding-left:18px">' + "".join(f'<li style="margin:0 0 6px">{html.escape(x)}</li>' for x in lineas)
-         + f'</ul><p style="margin:0 0 14px">{html.escape(pie)}</p>'
+         f'<p style="margin:0 0 12px">{html.escape(intro)}</p><{"ol" if numerar else "ul"} style="margin:0 0 14px;padding-left:22px">' + "".join(f'<li style="margin:0 0 6px">{html.escape(x)}</li>' for x in lineas)
+         + f'</{"ol" if numerar else "ul"}><p style="margin:0 0 14px">{html.escape(pie)}</p>'
          + (f'<p style="margin:6px 0 18px"><a href="{html.escape(url, quote=True)}" style="display:inline-block;background:#2f4a6d;color:#ffffff;text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:6px">Abrir la aplicación</a></p>' if url else "")
          + '<p style="margin:18px 0 0;color:#667085">Seguimiento de tareas · Colegio Médico del Sur del Chubut</p></div>')
     atencion.enviar_mail([para], asunto, cuerpo, "tareas", html_cuerpo=h)

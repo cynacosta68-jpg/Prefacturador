@@ -9,11 +9,15 @@ const taVisibles = () => TA_SECCIONES.filter(([id]) => id === "ta_config" ? S.me
 const taYo = async () => { TA.yo = await api("/api/tareas/yo"); contadores(); return TA.yo; };
 const taTile = (rot, val, pie, clase = "") => `<div class="asTile ${clase}"><span>${esc(rot)}</span><b>${val}</b><small>${esc(pie)}</small></div>`;
 const taDia = f => f ? `${f.slice(8, 10)}/${f.slice(5, 7)}/${f.slice(0, 4)}` : "—";
-const taEstr = n => `<span class="asEstr" role="img" aria-label="${n ? String(n).replace(".", ",") + " de 5 estrellas" : "sin puntaje"}">${[1, 2, 3, 4, 5].map(i => `<i class="${n && i <= Math.round(n) ? "si" : ""}">★</i>`).join("")}</span>`;
-const taVence = t => !t.abierta ? "—" : `<span class="et ${t.vencida || t.restan === 0 ? "mal" : t.restan <= 2 ? "info" : "gris"}">${esc(t.vence_txt)}</span>`;
+const taEstr = n => `<span class="asEstr" data-v="${n || 0}" role="img" aria-label="${n ? String(n).replace(".", ",") + " de 5 estrellas" : "sin puntaje"}">${[1, 2, 3, 4, 5].map(i => `<i class="${n && i <= Math.round(n) ? "si" : ""}">★</i>`).join("")}</span>`;
+const taSvg = (clase, rotulo, trazo) => `<svg class="taIco ${clase}" viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="${rotulo}"><title>${rotulo}</title>${trazo}</svg>`;
+const ICO_URGENTE = taSvg("urg", "Urgente", `<path d="M9 1.5 3.5 9H8l-1 5.5L12.5 7H8z"/>`);
+const ICO_ALERTA = taSvg("alerta", "Próxima a vencer", `<path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.5v3.2M8 11.4v.1"/>`);
+const ICO_ALARMA = taSvg("alarma", "Vencida", `<path d="M4 11.5V7.3a4 4 0 0 1 8 0v4.2l1.2 1.3H2.8z"/><path d="M6.6 14.3a1.5 1.5 0 0 0 2.8 0M2.3 4.2 3.8 2.6M13.7 4.2l-1.5-1.6"/>`);
+const taVence = t => !t.abierta ? "—" : `${t.vencida ? ICO_ALARMA : t.restan <= 2 ? ICO_ALERTA : ""}<span class="et ${t.vencida || t.restan === 0 ? "mal" : t.restan <= 2 ? "info" : "gris"}" data-v="${t.restan}">${esc(t.vence_txt)}</span>`;
 const taEstado = t => `<span class="et ${t.estado === "Finalizada" ? "ok" : t.estado === "Nueva" ? "info" : t.estado === "Anulada" ? "mal" : "gris"}">${esc(t.estado)}</span>`;
 const taBarra = (pct, clase = "") => `<svg class="taBar ${clase}" viewBox="0 0 100 6" preserveAspectRatio="none" role="img" aria-label="${pct}%"><rect class="fondo" width="100" height="6"></rect><rect class="lleno" width="${Math.max(0, Math.min(100, pct))}" height="6"></rect></svg>`;
-const taTitulo = t => `<b>${esc(t.titulo)}</b>${t.solicitud ? `<small>${esc(t.solicitud)} solicitada · esperando respuesta</small>` : t.pasos ? `<small>Paso ${t.paso} de ${t.pasos}${t.paso_txt ? ": " + esc(t.paso_txt.toLowerCase()) : ""}</small>` : ""}`;
+const taTitulo = t => `${t.urgente ? ICO_URGENTE : ""}<b>${esc(t.titulo)}</b>${t.solicitud ? `<small>${esc(t.solicitud)} solicitada · esperando respuesta</small>` : t.pasos ? `<small>Paso ${t.paso} de ${t.pasos}${t.paso_txt ? ": " + esc(t.paso_txt.toLowerCase()) : ""}</small>` : ""}`;
 const taDesvio = t => t.desvio == null ? "—" : t.desvio < 0 ? `<span class="et ok">${-t.desvio} día${t.desvio === -1 ? "" : "s"} antes</span>` : t.desvio === 0 ? `<span class="et ok">En término</span>` : `<span class="et mal">${t.desvio} día${t.desvio === 1 ? "" : "s"} de demora</span>`;
 const taDur = s => s == null ? "—" : (s / 86400 < 1 ? "Menos de 1 día hábil" : `${(s / 86400).toFixed(1).replace(".", ",").replace(",0", "")} días hábiles`);
 const taSinEquipo = () => TA.yo && !TA.yo.miembro ? `<div class="aviso info">Tu usuario todavía no está vinculado a una persona del equipo${S.me.rol === "admin" ? ": hacelo en Configuración" : ": pedile al administrador que lo vincule"}. Hasta entonces no se te pueden asignar tareas${S.me.rol === "supervisor" ? " ni podés asignarlas" : ""}.</div>` : "";
@@ -28,7 +32,7 @@ VISTAS.ta_panel = async () => {
   const p = await api("/api/tareas/panel?" + qs({ area: TA.area === null ? "" : TA.area || "*" })), i = p.indicadores;
   const chip = (val, txt, activo) => `<button class="btn mini ${activo ? "primario" : ""}" data-tarea="${esc(val)}">${esc(txt)}</button>`;
   const rk = p.ranking.filter(r => r.finalizadas).concat(p.ranking.filter(r => !r.finalizadas));
-  const nombreT = t => t.oculta ? `<span class="suave">Tarea reservada</span>` : `<b>${esc(t.titulo)}</b>`;
+  const nombreT = t => (t.urgente ? ICO_URGENTE : "") + (t.oculta ? `<span class="suave">Tarea reservada</span>` : `<b>${esc(t.titulo)}</b>`);
   $("#vista").innerHTML = `${taSinEquipo()}
     ${p.areas.length > 1 ? `<div class="barra">${chip("*", "Todas las áreas", !p.area)}${p.areas.map(a => chip(a, a, p.area === a)).join("")}</div>` : ""}
     <div class="asTiles taTiles">${taTile("En curso", i.en_curso, i.nuevas ? `${i.nuevas} nueva${i.nuevas === 1 ? "" : "s"} sin abrir` : "Ninguna sin abrir")}
@@ -43,9 +47,9 @@ VISTAS.ta_panel = async () => {
     <div class="tarjeta fpPanT" id="taProx"><h3>Próximas a vencer</h3>
       ${tabla([{ k: "titulo", t: "Tarea", f: nombreT }, { k: "asignado_nombre", t: "Colaboradora" }, { k: "vence", t: "Vence", f: taVence }],
       p.proximas.map(t => ({ ...t, id: t.id || "" })), { vacio: "No hay tareas en curso." })}</div></div>
-    <div class="tarjeta fpPanT" id="taNuevas"><h3>Tareas nuevas por colaboradora</h3>
+    <div class="tarjeta fpPanT" id="taNuevas"><h3>Tareas nuevas por colaboradora</h3><p class="suave">De la más nueva a la más vieja. Un clic en el encabezado de una columna la ordena; otro clic invierte el orden.</p>
       ${tabla([{ k: "asignado_nombre", t: "Colaboradora", f: t => `<b>${esc(t.asignado_nombre)}</b>` }, { k: "titulo", t: "Tarea", f: t => t.oculta ? `<span class="suave">Tarea reservada</span>` : esc(t.titulo) },
-        { k: "tope", t: "Tope", f: t => taDia(t.tope) }, { k: "estado", t: "Estado", f: taEstado }],
+        { k: "creada", t: "Asignada", f: t => `<span data-v="${esc(t.creada)}">${asFecha(t.creada)}</span>` }, { k: "tope", t: "Tope", f: t => taDia(t.tope) }, { k: "estado", t: "Estado", f: taEstado }],
       p.nuevas.map(t => ({ ...t, id: t.id || "" })), { vacio: "No se asignaron tareas en los últimos días." })}</div>`;
   $$("[data-tarea]").forEach(b => b.onclick = () => { TA.area = b.dataset.tarea === "*" ? "" : b.dataset.tarea; asRecargar(); });
   taClic("#taProx tbody tr, #taNuevas tbody tr");
@@ -65,7 +69,8 @@ VISTAS.ta_mias = async () => {
   $("#vista").innerHTML = `${taSinEquipo()}<div class="asTiles taTiles">${taTile("Pendientes", fs.length, y.nuevas ? `${y.nuevas} nueva${y.nuevas === 1 ? "" : "s"} sin abrir` : "Ninguna sin abrir")}
       ${taTile("Vencen esta semana", sem, "Próximos 5 días hábiles")}${taTile("Vencidas", y.vencidas, "Pasaron el tope", y.vencidas ? "mal" : "")}
       <div class="asTile"><span>Mi puntaje del mes</span><b>${taEstr(r.puntaje.estrellas)}</b><small>${r.puntaje.finalizadas ? `${r.puntaje.finalizadas} finalizada${r.puntaje.finalizadas === 1 ? "" : "s"} este mes` : "Sin finalizadas este mes"}</small></div></div>
-    ${tabla(taColsPend(false), fs, { vacio: "No tenés tareas pendientes.", acciones: () => `<button class="btn mini">Gestionar</button>` })}`;
+    ${r.orden ? `<p class="suave">Están en el orden de prioridad que fijó ${esc(r.orden.por)} el ${asFecha(r.orden.fecha)}: empezá por la primera.</p>` : ""}
+    ${tabla([{ k: "pos", t: "Prioridad", f: t => `<span class="taPos">${t.pos}</span>` }, ...taColsPend(false)], fs.map((t, n) => ({ ...t, pos: n + 1 })), { vacio: "No tenés tareas pendientes.", acciones: () => `<button class="btn mini">Gestionar</button>` })}`;
   taClic("#vista tbody tr"); $$("#vista tbody .btn").forEach(b => b.onclick = () => taDetalle(+b.closest("tr").dataset.id));
 };
 
@@ -84,7 +89,7 @@ async function taDetalle(id, volver) {
   const d = await api("/api/tareas/tarea/" + id), t = d.tarea, pend = d.solicitudes.find(s => s.estado === "Pendiente");
   const dato = (r, v) => `<div><span>${esc(r)}</span><b>${v}</b></div>`;
   const sig = t.paso + 1;
-  modal(`<div class="asCab"><h3>${esc(t.titulo)}</h3>${taEstado(t)}<span class="suave">${esc(t.numero)}</span></div>
+  modal(`<div class="asCab"><h3>${esc(t.titulo)}</h3>${taEstado(t)}${t.urgente && t.abierta ? `<span class="et mal">${ICO_URGENTE}Urgente</span>` : ""}<span class="suave">${esc(t.numero)}</span></div>
     <div class="taDatos">${dato("Asignada a", esc(t.asignado_nombre))}${dato("Asignó", esc(t.asignado_por_nombre))}${dato("Asignada", t.asignado_por === "sistema" ? taDia(t.creada) : asFecha(t.creada))}
       ${dato("Tope", taDia(t.tope) + (t.tope !== t.tope_original ? ` <small>(original ${taDia(t.tope_original)})</small>` : ""))}
       ${t.abierta ? dato("Vence", taVence(t)) : t.estado === "Finalizada" ? dato("Resultado", taDesvio(t) + " " + taEstr(t.estrellas)) : dato("Cerrada", taDia(t.finalizada))}
@@ -97,7 +102,7 @@ async function taDetalle(id, volver) {
       ${d.pasos.length ? `<button class="btn ${sig === d.pasos.length ? "ok" : "primario"}" id="taPaso">${sig === d.pasos.length ? "Finalizar: presentada en el portal" : "Marcar: " + esc(d.pasos[t.paso].toLowerCase())}</button>` : `<button class="btn ok" id="taFin">Finalizar tarea</button>`}
       <button class="btn" id="taNota">Registrar avance</button>
       ${d.mia && !pend ? `<button class="btn" id="taPro">Solicitar prórroga</button><button class="btn" id="taRea">Solicitar reasignación</button>` : ""}
-      ${d.conduce ? `<span class="fpSep"></span><button class="btn" id="taTope">Cambiar tope</button><button class="btn" id="taPasar">Reasignar</button><button class="btn" id="taVis">${t.reservada ? "Compartir con el equipo" : "Reservar"}</button><button class="btn peligro" id="taAnu">Anular</button>` : ""}</div>` : ""}
+      ${d.conduce ? `<span class="fpSep"></span><button class="btn" id="taTope">Cambiar tope</button><button class="btn" id="taPasar">Reasignar</button><button class="btn" id="taUrg">${t.urgente ? "Quitar urgencia" : "Marcar urgente"}</button><button class="btn" id="taPri">Prioridades</button><button class="btn" id="taVis">${t.reservada ? "Compartir con el equipo" : "Reservar"}</button><button class="btn peligro" id="taAnu">Anular</button>` : ""}</div>` : ""}
     <h3>Trazabilidad</h3><ul class="asTraza">${d.eventos.map(e => `<li><b>${esc(e.tipo)}</b><span>${asFecha(e.fecha)} · ${esc(e.usuario_nombre)}${e.anterior ? ` · en ${esc(e.numero)}, antes de la reasignación` : ""}</span>${e.detalle ? `<p>${esc(e.detalle)}</p>` : ""}</li>`).join("")}</ul>
     <div class="pie"><button class="btn" data-cerrar>Cerrar</button></div>`);
   $$("#modalCaja [data-cerrar]").forEach(b => b.addEventListener("click", () => { taYo(); TA.vuelve ? TA.vuelve() : asRecargar(); }));
@@ -127,6 +132,8 @@ async function taDetalle(id, volver) {
       <label>Tope<input type="date" name="tope" value="${esc(t.tope)}" required></label><label class="ancha">Motivo (opcional)<textarea name="motivo" rows="2" maxlength="1000"></textarea></label>`, "Reasignar",
     async v => { const r = await api(`/api/tareas/tarea/${id}/jefe`, { json: { ...v, accion: "reasignar" } }); hecho(`Reasignada: es la tarea nueva ${r.nueva}.`, true); }); });
   on("#taVis", async () => { try { await api(`/api/tareas/tarea/${id}/jefe`, { json: { accion: "visibilidad", reservada: !t.reservada } }); hecho(t.reservada ? "Ahora la ve todo el equipo." : "Ahora solo la ve quien la tiene asignada."); } catch (e) { fallo(e); } });
+  on("#taUrg", async () => { try { await api(`/api/tareas/tarea/${id}/jefe`, { json: { accion: "urgencia", urgente: !t.urgente } }); hecho(t.urgente ? "Ya no es urgente." : "Marcada como urgente."); } catch (e) { fallo(e); } });
+  on("#taPri", () => taOrdenar(t.asignado, t.asignado_nombre, () => taDetalle(id, volver)));
   on("#taAnu", () => form("Anular tarea", `<label class="ancha">Motivo<textarea name="motivo" rows="2" maxlength="1000" required></textarea></label>`, "Anular",
     async v => { await api(`/api/tareas/tarea/${id}/jefe`, { json: { ...v, accion: "anular" } }); hecho("Tarea anulada.", true); }));
 }
@@ -152,13 +159,14 @@ VISTAS.ta_gestion = async () => {
       ${tabla([{ k: "nombre", t: "Colaboradora", f: r => `<b>${esc(r.nombre)}</b>` }, { k: "en_curso", t: "En curso", num: true },
         { k: "vencidas", t: "Vencidas", num: true, f: r => r.vencidas ? `<span class="et mal">${r.vencidas}</span>` : "—" }, { k: "finalizadas", t: "Finalizadas del mes", num: true },
         { k: "puntaje", t: "Puntaje", f: r => r.puntaje == null ? `<span class="suave">—</span>` : taEstr(r.puntaje) }],
-      g.carga.map(r => ({ ...r, id: r.usuario })), { vacio: "Sin personas en el equipo." })}</div>
+      g.carga.map(r => ({ ...r, id: r.usuario })), { vacio: "Sin personas en el equipo.", acciones: r => r.en_curso ? `<button class="btn mini" data-pri="${esc(r.usuario)}">Prioridades</button>` : "" })}</div>
     <div class="tarjeta fpPanT" id="taTodas"><h3>Tareas en curso</h3>${tabla(taColsPend(true), g.tareas, { vacio: "No hay tareas en curso." })}</div>`;
   const volver = () => abrir(null, "ta_gestion");
   taClic("#taTodas tbody tr", volver);
   $$("[data-garea]").forEach(b => b.onclick = () => { TA.garea = b.dataset.garea; asRecargar(); });
   $$("[data-ver]").forEach(b => b.onclick = () => taDetalle(+b.dataset.ver, volver));
-  $$("#taCarga tbody tr").forEach(tr => { tr.classList.add("clic"); tr.onclick = () => taDePersona(tr.dataset.id, nombre(tr.dataset.id), volver); });
+  $$("#taCarga tbody tr").forEach(tr => { tr.classList.add("clic"); tr.onclick = e => { if (!e.target.closest("button")) taDePersona(tr.dataset.id, nombre(tr.dataset.id), volver); }; });
+  $$("[data-pri]").forEach(b => b.onclick = () => taOrdenar(b.dataset.pri, nombre(b.dataset.pri), volver));
   $("#taNueva").onclick = () => taFormNueva(g);
   const sol = id => g.solicitudes.find(s => s.id === +id);
   $$("[data-rechaza]").forEach(b => b.onclick = () => { const s = sol(b.dataset.rechaza);
@@ -181,8 +189,38 @@ function taFormNueva(g) {
       <label>Tope<input type="date" name="tope" min="${taHoy()}" required></label>
       <label class="ancha">Quién la ve<select name="reservada"><option value="">Todo el equipo</option><option value="1">Solo quien la tiene asignada (el resto ve que tiene una tarea, no cuál)</option></select></label>
       <label class="ancha">Detalle (opcional)<textarea name="detalle" rows="3" maxlength="2000"></textarea></label></div>
+    <div class="taTildes"><label><input type="checkbox" name="urgente" value="1"> Es urgente</label>
+      <label><input type="checkbox" name="ordenar" value="1"> Establecer la prioridad frente a sus otras tareas al asignar</label></div>
     <p class="suave">El tiempo empieza a correr ahora y termina cuando la finaliza. Las demoras se cuentan en días hábiles desde el tope.</p>${AS_PIE("Asignar")}</form>`);
-  asEnvio($("#fTa"), async v => { const r = await api("/api/tareas/tarea", { json: { ...v, reservada: !!v.reservada } }); cerrarModal(); toast(`Tarea ${r.numero} asignada.`); asRecargar(); });
+  asEnvio($("#fTa"), async v => { const r = await api("/api/tareas/tarea", { json: { ...v, reservada: !!v.reservada, urgente: !!v.urgente } }); toast(`Tarea ${r.numero} asignada.`);
+    if (v.ordenar) return taOrdenar(r.asignado, (g.equipo.find(m => m.usuario === r.asignado) || {}).persona || r.asignado, () => abrir(null, "ta_gestion"), r.id);
+    cerrarModal(); asRecargar(); });
+}
+
+/* Orden de prioridad de los pendientes de una colaboradora: se arrastra o se mueve con las flechas */
+async function taOrdenar(usuario, nombre, volver, nueva) {
+  const p = await api("/api/tareas/persona?" + qs({ usuario }));
+  modal(`<h3>Prioridades de ${esc(nombre)}</h3><p class="suave">Arrastrá las tareas o usá las flechas: la primera es la que tiene que hacer antes. Si cambia el orden, le llega un aviso por mail.</p>
+    ${p.filas.length ? `<ol class="taOrden">${p.filas.map(t => `<li draggable="true" data-id="${t.id}" class="${t.id === nueva ? "nueva" : ""}"><span class="asa" aria-hidden="true">⋮⋮</span>
+      <span class="que">${t.urgente ? ICO_URGENTE : ""}<b>${esc(t.titulo)}</b>${t.id === nueva ? ` <span class="et info">Recién asignada</span>` : ""}<small>Tope ${taDia(t.tope)}</small></span>${taVence(t)}
+      <span class="mov"><button type="button" class="btn mini" data-sube aria-label="Subir ${esc(t.titulo)}">↑</button><button type="button" class="btn mini" data-baja aria-label="Bajar ${esc(t.titulo)}">↓</button></span></li>`).join("")}</ol>` : `<p class="suave">No tiene tareas pendientes.</p>`}
+    <p id="asErr" class="error" role="alert"></p><div class="pie"><button class="btn" id="taOrdNo">Cancelar</button>${p.filas.length ? `<button class="btn primario" id="taOrdSi">Guardar orden</button>` : ""}</div>`);
+  const ol = $(".taOrden"), salir = () => { cerrarModal(); volver ? volver() : asRecargar(); };
+  $("#taOrdNo").onclick = salir;
+  if (!ol) return;
+  let arrastra = null;
+  $$("li", ol).forEach(li => {
+    li.ondragstart = e => { arrastra = li; li.classList.add("mueve"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", li.dataset.id); };
+    li.ondragend = () => { li.classList.remove("mueve"); arrastra = null; };
+    li.ondragover = e => { if (!arrastra || arrastra === li) return; e.preventDefault(); const r = li.getBoundingClientRect(); ol.insertBefore(arrastra, e.clientY < r.top + r.height / 2 ? li : li.nextSibling); };
+    li.querySelector("[data-sube]").onclick = () => { if (li.previousElementSibling) ol.insertBefore(li, li.previousElementSibling); li.querySelector("[data-sube]").focus(); };
+    li.querySelector("[data-baja]").onclick = () => { if (li.nextElementSibling) ol.insertBefore(li.nextElementSibling, li); li.querySelector("[data-baja]").focus(); };
+  });
+  ol.ondrop = e => e.preventDefault();
+  $("#taOrdSi").onclick = async () => {
+    try { const r = await api("/api/tareas/prioridades", { json: { usuario, orden: $$("li", ol).map(li => +li.dataset.id) } }); toast(r.cambio ? "Orden guardado." : "El orden no cambió."); salir(); }
+    catch (e) { $("#asErr").textContent = e.message; }
+  };
 }
 
 async function taDePersona(usuario, nombre, volver) {
@@ -242,3 +280,32 @@ VISTAS.ta_config = async () => {
     try { const r = await api("/api/tareas/config/miembro", { json: { usuario: u, persona_id: +$(`[data-per="${CSS.escape(u)}"]`).value || null, nivel: $(`[data-niv="${CSS.escape(u)}"]`).value } });
       toast(r.quitado ? "Quitado del equipo." : `${r.persona}: ${c.niveles[r.nivel].toLowerCase()}.`); asRecargar(); } catch (e) { fallo(e); } });
 };
+
+/* ───────────── Ordenar cualquier tabla del módulo con un clic en el encabezado ───────────── */
+
+function taOrdenables(raiz) {
+  $$("table", raiz).forEach(tb => {
+    const cuerpo = tb.tBodies[0];
+    if (!cuerpo || cuerpo.rows.length < 2) return;
+    const valor = (tr, i) => { const td = tr.cells[i]; if (!td) return ""; const d = td.querySelector("[data-v]"), x = (d ? d.dataset.v : td.textContent).trim();
+      const f = x.match(/^(\d{2})\/(\d{2})\/(\d{4})(.*)$/); return f ? `${f[3]}-${f[2]}-${f[1]}${f[4]}` : x; };
+    $$("thead th", tb).forEach((th, i) => {
+      if (!th.textContent.trim() || th.querySelector("input")) return;
+      th.classList.add("taOrd"); th.tabIndex = 0; th.setAttribute("role", "button"); th.title = "Ordenar por " + th.textContent.trim().toLowerCase();
+      const ordenar = () => {
+        const asc = th.dataset.dir !== "asc";
+        $$("thead th", tb).forEach(x => { delete x.dataset.dir; x.removeAttribute("aria-sort"); });
+        th.dataset.dir = asc ? "asc" : "desc"; th.setAttribute("aria-sort", asc ? "ascending" : "descending");
+        const filas = [...cuerpo.rows].map(tr => ({ tr, v: valor(tr, i) }));
+        const num = filas.every(f => f.v === "" || f.v === "—" || /^-?[\d.,]+( ?[d%])?$/.test(f.v));
+        filas.sort((a, b) => { const va = a.v === "—" ? "" : a.v, vb = b.v === "—" ? "" : b.v;
+          if (va === "" || vb === "") return (va === "") - (vb === "");                       // los vacíos, siempre al final
+          const c = num ? parseFloat(va.replace(",", ".")) - parseFloat(vb.replace(",", ".")) : va.localeCompare(vb, "es", { numeric: true, sensitivity: "base" });
+          return asc ? c : -c; });
+        filas.forEach(f => cuerpo.appendChild(f.tr));
+      };
+      th.onclick = ordenar; th.onkeydown = e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); ordenar(); } };
+    });
+  });
+}
+["ta_panel", "ta_mias", "ta_fin", "ta_gestion", "ta_esquema"].forEach(id => { const ver = VISTAS[id]; VISTAS[id] = async () => { await ver(); taOrdenables($("#vista")); }; });

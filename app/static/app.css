@@ -469,3 +469,10 @@ tr.fpTot td{font-weight:700;border-top:2px solid #98a2b3}tr.clic{cursor:pointer}
 #taCarga td small,#vista .tabla td small{display:block;color:var(--suave);font-size:11.5px}td select[data-per]{max-width:340px}
 .uMods{border:1px solid var(--linea);border-radius:8px;padding:10px 14px;margin:14px 0 0;display:flex;flex-wrap:wrap;gap:6px 22px}.uMods legend{font-size:11px;font-weight:600;color:var(--suave);padding:0 6px}
 .uMods label{display:flex;align-items:center;gap:6px;font-weight:400;text-transform:none;letter-spacing:0;font-size:12.5px;color:var(--tinta)}.uMods p{flex-basis:100%;margin:4px 0 0}
+.taIco{vertical-align:-3px;margin-right:5px;flex:none}.taIco.urg{color:#8a1f1f}.taIco.alerta{color:#2f4a6d}.taIco.alarma{color:#b42318}.et .taIco{width:12px;height:12px;margin-right:3px;vertical-align:-2px}
+.taOrden{list-style:none;margin:10px 0 0;padding:0;counter-reset:pri}.taOrden li{counter-increment:pri;display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid var(--linea);border-radius:8px;margin-bottom:6px;background:#fff;cursor:grab}
+.taOrden li::before{content:counter(pri);flex:none;width:22px;height:22px;line-height:22px;text-align:center;border-radius:50%;background:#eef0f3;font-size:11.5px;font-weight:700;color:#475467}
+.taOrden li.mueve{opacity:.45}.taOrden li.nueva{border-color:#5b7ba6}.taOrden .asa{color:#98a2b3;letter-spacing:-2px;user-select:none}.taOrden .que{flex:1;min-width:0;overflow-wrap:anywhere}.taOrden .que small{display:block;color:var(--suave);font-size:11.5px}
+.taOrden .mov{display:flex;gap:4px;flex:none}.taTildes{display:flex;flex-wrap:wrap;gap:8px 22px;margin:12px 0 0}.taTildes label{display:flex;align-items:center;gap:6px;font-weight:400;text-transform:none;letter-spacing:0;font-size:12.5px;color:var(--tinta)}
+th.taOrd{cursor:pointer;user-select:none;white-space:nowrap}th.taOrd::after{content:"↕";margin-left:5px;color:#c2c8d2;font-size:10px}th.taOrd[data-dir=asc]::after{content:"↑";color:var(--navy)}th.taOrd[data-dir=desc]::after{content:"↓";color:var(--navy)}
+th.taOrd:focus-visible{outline:2px solid var(--navy);outline-offset:-2px}
