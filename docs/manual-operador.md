@@ -803,3 +803,24 @@ La tarjeta **Ayuda** del menú la ven todos los usuarios. Cada uno ve las seccio
 - **Administrar ayuda** (solo el administrador): responder consultas (y publicarlas como pregunta frecuente), crear, modificar u ocultar preguntas, y subir videos.
 
 **Videos.** Formato MP4, hasta 80 MB cada uno (se cambia con la variable `AYUDA_VIDEO_MB`). Conviene grabar la pantalla en 1280×720. Se guardan en `/data/ayuda/videos`, fuera de la base de datos, así que **no entran en la copia de seguridad diaria**: hay que conservar los originales. Solo los ven los usuarios con sesión iniciada.
+
+## Atención al socio · Recepción de facturación
+
+Sirve para controlar cuándo entrega cada profesional su facturación mensual: cuántos entregan, quién lo hace fuera de término y quién entrega por otro.
+
+1. **+ Nueva entrega** abre un período de entrega (el mes que se factura) y, si se quiere, su fecha límite. Hay un período por mes.
+2. Dentro del período, **+ Registrar recepción**. La fecha y la hora las pone el sistema.
+3. Primero pregunta si entrega una secretaria u otra persona distinta del titular.
+   - **No**: se elige el profesional, se tildan las obras sociales que entrega y, si hace falta, se escriben observaciones.
+   - **Sí**: el nombre de quien entrega es obligatorio. Con «+ Agregar otro profesional» se suman todos los profesionales por los que entrega, cada uno con sus propias obras sociales.
+4. La lista muestra una fila por profesional, con la condición **En término** o **Fuera de término** (y los días de demora) según la fecha límite. Los filtros separan los que entregaron tarde y los que entregaron por otra persona.
+
+Una recepción mal cargada se **anula** con su motivo desde «Ver»: no se borra, deja de contar. **Cerrar período** impide seguir cargando hasta reabrirlo. Quien tiene Atención al socio en modo consulta ve todo pero no carga.
+
+## Derivaciones de Atención al socio como tareas
+
+Cuando un ticket se deriva a una persona, le queda como tarea nueva en **Seguimiento de tareas → Mis tareas**, con tope a dos días hábiles. Es una tarea reservada: en el panel general el resto del equipo ve que tiene una tarea, pero no cuál; su jefe o coordinador sí la ve.
+
+- La persona la termina con **Finalizar tarea**, escribiendo la respuesta: queda registrada en el ticket como novedad para Atención al socio. Si responde desde el mail, la tarea se finaliza sola.
+- Si el ticket se deriva a otra persona o Atención al socio lo cierra antes, la tarea se anula y no puntúa.
+- Si la persona derivada no tiene usuario vinculado en Seguimiento de tareas → Configuración, la derivación se hace igual y el sistema avisa que no le aparece como tarea.
