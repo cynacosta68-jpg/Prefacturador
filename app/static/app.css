@@ -478,3 +478,37 @@ th.taOrd{cursor:pointer;user-select:none;white-space:nowrap}th.taOrd::after{cont
 th.taOrd:focus-visible{outline:2px solid var(--navy);outline-offset:-2px}
 .taTildes.col{flex-direction:column;gap:8px}
 .taIco.aldia{color:#1f7a4d}
+
+/* ───────────── Ayuda ───────────── */
+.ayCab{display:flex;gap:10px;align-items:center;margin-bottom:14px}.ayBusca{flex:1;max-width:480px}.ayBusca input{width:100%}
+.ayCuerpo{display:grid;grid-template-columns:230px minmax(0,1fr);gap:18px;align-items:start}
+.ayLado{background:var(--panel);border:1px solid var(--linea);border-radius:12px;box-shadow:var(--sombra);padding:8px;position:sticky;top:12px}
+.ayLado p{font-size:9.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:var(--suave);margin:8px 10px 6px}
+.ayLado button{display:flex;width:100%;justify-content:space-between;align-items:center;gap:8px;text-align:left;font:600 12px "Montserrat",system-ui,sans-serif;color:var(--tinta);background:none;border:0;border-radius:8px;padding:8px 10px;cursor:pointer}
+.ayLado button:hover{background:#f3f6fc}.ayLado button.activo{background:#e3e9f8;color:var(--navy)}.ayLado button span{font-size:10.5px;font-weight:700;color:var(--suave);white-space:nowrap}
+.ayLado small{display:block;font-size:10.5px;color:var(--suave);margin:10px 10px 6px}
+#ayCont .tarjeta{margin-bottom:14px}#ayCont .asCab h3{font-size:14px;color:var(--navy)}
+.ayVideos{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px;margin-bottom:6px}
+.ayV{display:block;padding:0;text-align:left;border:1px solid var(--linea);border-radius:10px;overflow:hidden;cursor:pointer;background:#fff;font:inherit;color:inherit}
+.ayV:hover,.ayV:focus-visible{border-color:#9fb3e6}.ayMnt{height:104px;display:grid;place-items:center;position:relative;background:linear-gradient(135deg,#233f8f,#172d6e)}
+.ayMnt.t1{background:linear-gradient(135deg,#2f5f8f,#1e3a8a)}.ayMnt.t2{background:linear-gradient(135deg,#3a4a6b,#1d2740)}
+.ayPlay{width:38px;height:38px;border-radius:50%;background:rgba(255,255,255,.94);display:grid;place-items:center}
+.ayDur{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.55);color:#fff;font-size:10.5px;font-weight:700;border-radius:5px;padding:1px 6px}
+.ayT{display:block;padding:9px 12px}.ayT b{display:block;font-size:12.5px;font-weight:600}.ayT small{color:var(--suave);font-size:11px}
+.ayChips{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.ayChips button{font:600 11.5px "Montserrat",system-ui,sans-serif;border:1px solid #d5dbe7;background:#fff;color:var(--tinta);border-radius:999px;padding:4px 11px;cursor:pointer}
+.ayChips button.activo{background:var(--navy);color:#fff;border-color:var(--navy)}.ayTabs{margin-bottom:14px}.ayTabs button{padding:6px 14px;font-size:12px}
+.ayFaq{border-top:1px solid #edf0f6}.ayFaq:first-of-type{border-top:0}
+.ayFaq summary{list-style:none;cursor:pointer;display:flex;gap:10px;align-items:center;padding:10px 2px;font-weight:600;font-size:12.5px}
+.ayFaq summary::-webkit-details-marker{display:none}
+.ayFaq summary::before{content:"+";flex:none;width:18px;height:18px;line-height:17px;text-align:center;border-radius:50%;background:#e3e9f8;color:var(--navy);font-weight:800;font-size:13px}
+.ayFaq[open] summary::before{content:"–"}.ayFaq[open] summary{color:var(--navy)}.ayFaq summary .et{margin-left:auto;flex:none}
+.ayResp{padding:0 2px 14px 30px;color:#3b4660;font-size:12.5px;max-width:88ch}.ayResp p,.ayRta p{margin:0 0 6px}.ayResp ol,.ayResp ul,.ayRta ol,.ayRta ul{margin:4px 0 8px 18px;padding:0}.ayResp li,.ayRta li{margin-bottom:3px}
+.ayUtil{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px;font-size:11.5px;color:var(--suave)}.btn.enlace{border-color:transparent;background:none;color:var(--navy);margin-left:auto}
+.ayPie{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;background:#eef2fb;border:1px solid #d9e1f5;border-radius:12px;padding:12px 16px;font-size:12.5px}
+.ayCon{margin-bottom:12px}.ayPreg{font-size:12.5px;font-weight:600;margin:4px 0 10px;white-space:pre-wrap;overflow-wrap:anywhere;max-width:none}
+.ayRta{background:#f3f6fc;border-left:3px solid var(--navy);border-radius:0 8px 8px 0;padding:10px 14px;font-size:12.5px;margin-bottom:6px}.ayRta small{display:block;color:var(--suave);font-size:11px;margin-bottom:4px}
+.ayVideo{display:block;width:100%;max-height:68vh;background:#0f1730;border-radius:10px}.caja.ancha{max-width:1040px}
+.ayProg{grid-column:1 / -1;width:100%;height:8px;accent-color:var(--navy)}.ayFiltro{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:600}
+#vista .ayFiltro select{min-width:200px}
+@media (max-width:860px){.ayCuerpo{grid-template-columns:1fr}.ayLado{position:static}}

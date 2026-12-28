@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
-from . import comprobante_pdf, factprof_nc, tareas
+from . import ayuda, comprobante_pdf, factprof_nc, tareas
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -56,6 +56,7 @@ def _inicio():
     factprof.preparar()
     factprof_nc.preparar()
     tareas.iniciar()
+    ayuda.preparar()
     threading.Thread(target=_fp_auto_bucle, daemon=True).start()
     _seros_iniciar()
 
@@ -154,7 +155,7 @@ def usuario_actual(request: Request):
     if request.url.path not in libres:
         ruta = request.url.path
         mod = next((m for m, pre in (("atencion", "/api/atencion/"), ("tareas", "/api/tareas/"), ("factprof", "/api/factprof/")) if ruta.startswith(pre)), "prefact")
-        if mod not in mods:
+        if mod not in mods and not ruta.startswith("/api/ayuda/"):       # la Ayuda es de todos; adentro se ve solo lo de sus módulos
             raise HTTPException(403, f"Tu usuario no tiene habilitado el módulo {MODULOS[mod]}.")
     return {"usuario": ses["usuario"], "nombre": ses["nombre"], "rol": ses["rol"], "ip": _ip(request),
             "debe_cambiar": bool(ses["debe_cambiar"]), "modulos": mods}
@@ -240,7 +241,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "28/12/2026 · 67"
+VERSION = "28/12/2026 · 68"
 
 
 @app.get("/api/health")
@@ -2076,6 +2077,114 @@ async def ta_jefe(tid: int, request: Request, u=Auth):
     r = tareas.accion_jefe(tid, await request.json(), u)
     A(u, "tareas." + r["accion"], None, "tarea", r["numero"], **{k: v for k, v in r.items() if k not in ("id", "numero", "accion")})
     tareas.avisar()
+    return r
+
+
+# ───────────────────────── Ayuda ─────────────────────────
+@app.get("/api/ayuda/todo")
+def ay_todo(u=Auth):
+    return ayuda.ver(u)
+
+
+@app.post("/api/ayuda/voto")
+async def ay_voto(request: Request, u=Auth):
+    d = await request.json()
+    return ayuda.votar(u, int(d.get("faq_id") or 0), bool(d.get("util")))
+
+
+@app.post("/api/ayuda/consulta")
+async def ay_consulta(request: Request, u=Auth):
+    r = ayuda.consultar(u, await request.json())
+    A(u, "ayuda.consulta", None, "consulta", r["id"], seccion=r["seccion"])
+    return r
+
+
+@app.get("/api/ayuda/video/{vid}")
+def ay_video(vid: int, u=Auth):
+    return FileResponse(ayuda.ruta_video(vid, u), media_type="video/mp4", headers={"Cache-Control": "private, max-age=3600"})
+
+
+@app.get("/api/ayuda/admin")
+def ay_admin(u=Admin):
+    return ayuda.administrar()
+
+
+@app.post("/api/ayuda/admin/faq")
+async def ay_faq_alta(request: Request, u=Admin):
+    r = ayuda.guardar_faq(await request.json(), u)
+    A(u, "ayuda.faq_alta", None, "faq", r["id"], seccion=r["seccion"])
+    return r
+
+
+@app.put("/api/ayuda/admin/faq/{fid}")
+async def ay_faq_editar(fid: int, request: Request, u=Admin):
+    r = ayuda.guardar_faq(await request.json(), u, fid)
+    A(u, "ayuda.faq_editar", None, "faq", fid)
+    return r
+
+
+@app.delete("/api/ayuda/admin/faq/{fid}")
+def ay_faq_baja(fid: int, u=Admin):
+    r = ayuda.borrar_faq(fid)
+    A(u, "ayuda.faq_baja", None, "faq", fid)
+    return r
+
+
+@app.post("/api/ayuda/admin/consulta/{cid}/responder")
+async def ay_responder(cid: int, request: Request, u=Admin):
+    r = ayuda.responder(cid, await request.json(), u)
+    A(u, "ayuda.responder", None, "consulta", cid, para=r["usuario"], publicada=bool(r["faq_id"]))
+    return r
+
+
+@app.post("/api/ayuda/admin/video")
+async def ay_video_alta(request: Request, u=Admin):
+    try:
+        largo = int(request.headers.get("content-length", ""))
+    except ValueError:
+        raise HTTPException(411, "Falta el tamaño del envío.") from None
+    tope = f"El video supera los {ayuda.MAX_VIDEO // 1048576} MB. Grabalo en 1280×720 o dividilo en dos."
+    if largo > ayuda.MAX_VIDEO + 1024 * 1024:        # se corta antes de recibir el archivo
+        raise HTTPException(413, tope)
+    form = await request.form(max_files=1, max_fields=6)
+    archivo = form.get("archivo")
+    if not hasattr(archivo, "filename") or not archivo.filename:
+        raise ValueError("Elegí el archivo del video.")
+    nombre, ruta = ayuda.nuevo_archivo()
+    tam = 0
+    try:
+        with open(ruta, "wb") as f:
+            while True:
+                parte = await archivo.read(1024 * 1024)
+                if not parte:
+                    break
+                if not tam and parte[4:8] != b"ftyp":           # firma de un MP4
+                    raise ValueError("El archivo no es un video MP4. Exportalo en MP4 y volvé a subirlo.")
+                tam += len(parte)
+                if tam > ayuda.MAX_VIDEO:
+                    raise ValueError(tope)
+                f.write(parte)
+        if not tam:
+            raise ValueError("El archivo está vacío.")
+    except Exception:
+        ayuda.descartar(nombre)
+        raise
+    r = ayuda.alta_video({k: v for k, v in form.items() if isinstance(v, str)}, nombre, tam, u)
+    A(u, "ayuda.video_alta", None, "video", r["id"], titulo=r["titulo"], seccion=r["seccion"], mb=r["mb"])
+    return r
+
+
+@app.put("/api/ayuda/admin/video/{vid}")
+async def ay_video_editar(vid: int, request: Request, u=Admin):
+    r = ayuda.editar_video(vid, await request.json())
+    A(u, "ayuda.video_editar", None, "video", vid)
+    return r
+
+
+@app.delete("/api/ayuda/admin/video/{vid}")
+def ay_video_baja(vid: int, u=Admin):
+    r = ayuda.borrar_video(vid)
+    A(u, "ayuda.video_baja", None, "video", vid, titulo=r["titulo"])
     return r
 
 
