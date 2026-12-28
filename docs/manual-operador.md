@@ -780,3 +780,16 @@ En Pre-facturación hay una tarjeta **S.E.R.O.S.** junto a las demás obras soci
 | `SEROS_WORKER_ENABLED` | `false` para que no arranque el bot de descargas (por defecto arranca). |
 
 Con el Prefacturador apuntando a esa base, **apagar el servicio anterior de S.E.R.O.S.**: el bot debe correr en un solo lugar. El servicio necesita al menos 1 GB de memoria.
+
+## Casilla de salida de los avisos de tareas
+
+Los mails de Seguimiento de tareas (tarea nueva, por vencer, cambio de prioridad) salen de una casilla propia. En Easypanel, servicio del Prefacturador, Environment:
+
+```
+TA_SMTP_USER=<la casilla de avisos>
+TA_SMTP_PASSWORD=<contraseña de aplicación de esa casilla>
+TA_SMTP_HOST=smtp.gmail.com
+TA_SMTP_PORT=587
+```
+
+Si `TA_SMTP_USER` no está cargada, siguen saliendo de la casilla general.
