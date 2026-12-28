@@ -793,3 +793,13 @@ TA_SMTP_PORT=587
 ```
 
 Si `TA_SMTP_USER` no está cargada, siguen saliendo de la casilla general.
+
+## Ayuda
+
+La tarjeta **Ayuda** del menú la ven todos los usuarios. Cada uno ve las secciones de los módulos que tiene habilitados.
+
+- **Tutoriales y preguntas**: por sección, los videos y las preguntas frecuentes agrupadas por tema. El buscador busca en todas las secciones a la vez. En cada respuesta se puede marcar si sirvió.
+- **Enviar una consulta**: queda guardada en la aplicación y le llega un aviso por mail solo al administrador. La respuesta se ve en **Mis consultas** y le llega por mail a quien consultó. Los avisos salen de la casilla de avisos automáticos (variables `TA_SMTP_*`).
+- **Administrar ayuda** (solo el administrador): responder consultas (y publicarlas como pregunta frecuente), crear, modificar u ocultar preguntas, y subir videos.
+
+**Videos.** Formato MP4, hasta 80 MB cada uno (se cambia con la variable `AYUDA_VIDEO_MB`). Conviene grabar la pantalla en 1280×720. Se guardan en `/data/ayuda/videos`, fuera de la base de datos, así que **no entran en la copia de seguridad diaria**: hay que conservar los originales. Solo los ven los usuarios con sesión iniciada.
