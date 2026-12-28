@@ -884,7 +884,7 @@ def _mail(para, asunto, intro, tareas, fer, hoy, numerar=False):
          + f'</{"ol" if numerar else "ul"}><p style="margin:0 0 14px">{html.escape(pie)}</p>'
          + (f'<p style="margin:6px 0 18px"><a href="{html.escape(url, quote=True)}" style="display:inline-block;background:#2f4a6d;color:#ffffff;text-decoration:none;font-weight:bold;padding:11px 20px;border-radius:6px">Abrir la aplicación</a></p>' if url else "")
          + '<p style="margin:18px 0 0;color:#667085">Seguimiento de tareas · Colegio Médico del Sur del Chubut</p></div>')
-    atencion.enviar_mail([para], asunto, cuerpo, "tareas", html_cuerpo=h)
+    atencion.enviar_mail([para], asunto, cuerpo, "tareas", html_cuerpo=h, cuenta="TA")   # casilla propia: variables TA_SMTP_*
 
 
 def avisar(ahora=None):
