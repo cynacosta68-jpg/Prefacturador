@@ -312,7 +312,8 @@ function asFormDerivar(t) {
   $("#asVolver").onclick = () => asDetalle(t.id);
   asEnvio(f, async d => {
     const r = await api(`/api/atencion/tickets/${t.id}/derivar`, { json: { derivar: d.derivar === "si", area: d.area, persona: d.persona } });
-    toast(d.derivar !== "si" ? "Sin derivación: el estatus no cambia" : `Derivado a ${r.area}` + (r.aviso === "enviado" ? ` · se avisa por mail a ${r.persona}` : r.aviso === "sin mail" ? ` · ${r.persona} no tiene mail cargado: avisale por otro medio` : ""), r.aviso === "sin mail");
+    toast(d.derivar !== "si" ? "Sin derivación: el estatus no cambia" : `Derivado a ${r.area}` + (r.aviso === "enviado" ? ` · se avisa por mail a ${r.persona}` : r.aviso === "sin mail" ? ` · ${r.persona} no tiene mail cargado: avisale por otro medio` : "")
+      + (r.tarea ? ` · le queda como tarea ${r.tarea} en su panel` : r.sin_usuario ? " · no tiene usuario en Seguimiento de tareas: no le aparece como tarea" : ""), r.aviso === "sin mail");
     asRecargar(); asDetalle(t.id);
   });
 }

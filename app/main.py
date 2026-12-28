@@ -21,7 +21,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import arca, archivo, atencion, db, evweb_facturas, factprof, financiadores, logic, seguridad, seros_bot, smg
-from . import ayuda, comprobante_pdf, factprof_nc, tareas
+from . import ayuda, comprobante_pdf, factprof_nc, recepcion, tareas
 from .seguridad import auditar
 from .evweb_bot import ejecutar_extractor, generar_rangos_9_dias
 
@@ -57,6 +57,7 @@ def _inicio():
     factprof_nc.preparar()
     tareas.iniciar()
     ayuda.preparar()
+    recepcion.preparar()
     threading.Thread(target=_fp_auto_bucle, daemon=True).start()
     _seros_iniciar()
 
@@ -241,7 +242,7 @@ def logout(request: Request):
 
 
 # Se cambia en cada entrega: se ve abajo a la derecha en la aplicación, para comprobar qué versión quedó instalada.
-VERSION = "28/12/2026 · 68"
+VERSION = "28/12/2026 · 69"
 
 
 @app.get("/api/health")
@@ -1667,6 +1668,9 @@ async def as_ticket_modificar(tid: int, request: Request, u=Gestor):
 @app.post("/api/atencion/tickets/{tid}/derivar")
 async def as_ticket_derivar(tid: int, request: Request, u=Gestor):
     r = atencion.derivar(tid, await request.json(), u["usuario"], _base_url(request))
+    if "area" in r:       # la derivación a una persona es una tarea suya en Seguimiento de tareas
+        r["tarea"] = tareas.por_derivacion(db.q1("SELECT * FROM as_tickets WHERE id=?", (tid,)), r["area"], r["persona"], u["usuario"], r["aviso"] == "enviado")
+        r["sin_usuario"] = bool(r["persona"]) and not r["tarea"]
     A(u, "atencion.ticket.derivar", None, "ticket", r["numero"], **{k: v for k, v in r.items() if k != "numero"})
     return r
 
@@ -1735,6 +1739,7 @@ async def as_ticket_cerrar(tid: int, request: Request, respuesta: str = Form("")
         contenido = await evidencia.read(atencion.MAX_EVIDENCIA + 1)
     r = atencion.cerrar_ticket(tid, respuesta, confirmado == "si", evidencia.filename if evidencia is not None else "", contenido,
                                u["usuario"], _base_url(request), [int(x) for x in enviar.split(",") if x], enviar_evidencia == "si")
+    tareas.ticket_cerrado(tid, u["usuario"])
     A(u, "atencion.ticket.cerrar", None, "ticket", r["numero"], evidencia=(evidencia.filename or "")[:120] if evidencia is not None else "", mail_al_profesional=r["mail"],
       archivos_al_profesional=r["enviados"])
     return r
@@ -2054,6 +2059,8 @@ async def ta_avance(tid: int, request: Request, u=Auth):
 async def ta_finalizar(tid: int, request: Request, u=Auth):
     r = tareas.finalizar(tid, await request.json(), u)
     A(u, "tareas.finalizar", None, "tarea", r["numero"], desvio=r["desvio"], estrellas=r["estrellas"])
+    if r.get("ticket_id"):
+        r["ticket"] = atencion.respuesta_de_tarea(r.pop("ticket_id"), r.pop("persona"), r.pop("respuesta"))
     return r
 
 
@@ -2077,6 +2084,45 @@ async def ta_jefe(tid: int, request: Request, u=Auth):
     r = tareas.accion_jefe(tid, await request.json(), u)
     A(u, "tareas." + r["accion"], None, "tarea", r["numero"], **{k: v for k, v in r.items() if k not in ("id", "numero", "accion")})
     tareas.avisar()
+    return r
+
+
+# ───────────────────────── Atención al socio · Recepción de facturación mensual ─────────────────────────
+@app.get("/api/atencion/recepcion")
+def rec_periodos(u=Auth):
+    return recepcion.periodos()
+
+
+@app.post("/api/atencion/recepcion/periodos")
+async def rec_abrir(request: Request, u=Gestor):
+    r = recepcion.abrir(await request.json(), u["usuario"])
+    A(u, "atencion.recepcion.periodo", None, "periodo", r["nombre"], limite=r["limite"])
+    return r
+
+
+@app.get("/api/atencion/recepcion/periodos/{pid}")
+def rec_ver(pid: int, u=Auth):
+    return recepcion.ver(pid)
+
+
+@app.put("/api/atencion/recepcion/periodos/{pid}")
+async def rec_modificar(pid: int, request: Request, u=Gestor):
+    r = recepcion.modificar(pid, await request.json(), u["usuario"])
+    A(u, "atencion.recepcion.periodo_modificar", None, "periodo", r["nombre"], limite=r["limite"], cerrado=r["cerrado"])
+    return r
+
+
+@app.post("/api/atencion/recepcion/periodos/{pid}/entregas")
+async def rec_registrar(pid: int, request: Request, u=Gestor):
+    r = recepcion.registrar(pid, await request.json(), u["usuario"])
+    A(u, "atencion.recepcion.entrega", None, "periodo", r["periodo"], profesionales=r["profesionales"], obras=r["obras"], por_tercero=bool(r["tercero"]), fuera_de_termino=r["fuera_de_termino"])
+    return r
+
+
+@app.post("/api/atencion/recepcion/entregas/{eid}/anular")
+async def rec_anular(eid: int, request: Request, u=Gestor):
+    r = recepcion.anular(eid, await request.json(), u["usuario"])
+    A(u, "atencion.recepcion.anular", None, "entrega", eid, profesional=r["profesional"])
     return r
 
 
@@ -2754,6 +2800,7 @@ async def responder_enviar(token: str, request: Request):
         raise HTTPException(404, "El enlace no es válido.")
     texto, archivos = await _texto_y_archivos(request)
     r = atencion.respuesta_registrar(token, texto, archivos)
+    tareas.ticket_respondido(db.scalar("SELECT id FROM as_tickets WHERE numero=?", (r["numero"],)))
     auditar(r["persona"], _ip(request), "atencion.ticket.respuesta_area", entidad="ticket", entidad_id=r["numero"],
             detalle={"texto": str(texto or "")[:300], "adjuntos": r["adjuntos"]})
     return {"ok": True}

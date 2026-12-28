@@ -1027,6 +1027,20 @@ def respuesta_registrar(token, texto, archivos=None):
     return {"numero": t["numero"], "persona": persona, "adjuntos": nombres}
 
 
+def respuesta_de_tarea(ticket_id, persona, texto):
+    """La persona derivada finalizó su tarea en Seguimiento de tareas: lo que escribió queda en el ticket igual que si respondiera desde el mail."""
+    with db.tx() as c:
+        t = c.execute("SELECT * FROM as_tickets WHERE id=?", (ticket_id,)).fetchone()
+        if not t or t["estatus"] not in ABIERTOS:
+            return None
+        ahora = ahora_txt()
+        c.execute("INSERT INTO as_acciones(ticket_id, fecha, usuario, texto, origen) VALUES (?,?,?,?,'area')", (ticket_id, ahora, persona, texto))
+        c.execute("UPDATE as_tickets SET estatus='En tratamiento' WHERE id=?", (ticket_id,))
+        c.execute("INSERT INTO as_novedades(ticket_id, fecha, persona, texto) VALUES (?,?,?,?)", (ticket_id, ahora, persona, texto))
+        _evento(c, ticket_id, persona, "Respuesta del área", texto + " · respondida desde Seguimiento de tareas")
+    return t["numero"]
+
+
 def novedades():
     """Respuestas del área que Atención al socio todavía no vio."""
     return db.q("SELECT n.id, n.ticket_id, n.fecha, n.persona, SUBSTR(n.texto, 1, 200) AS texto, t.numero, t.tipo, t.profesional FROM as_novedades n "

@@ -95,7 +95,7 @@ async function taDetalle(id, volver) {
       ${dato("Tope", taDia(t.tope) + (t.tope !== t.tope_original ? ` <small>(original ${taDia(t.tope_original)})</small>` : ""))}
       ${t.abierta ? dato("Vence", taVence(t)) : t.estado === "Finalizada" ? dato("Resultado", taDesvio(t) + " " + taEstr(t.estrellas)) : dato("Cerrada", taDia(t.finalizada))}
       ${t.estado === "Finalizada" ? dato("Tiempo total", taDur(t.duracion)) : ""}${t.abierta ? dato("Tiempo usado", taBarra(t.usado, t.vencida ? "mal" : t.usado >= 75 ? "medio" : "")) : ""}
-      ${dato("Tipo", t.tipo === "Mensual" ? "Mensual de facturación" : "Puntual")}${dato("Quién la ve", t.reservada ? "Solo quien la tiene asignada" : "Todo el equipo")}</div>
+      ${dato("Tipo", t.tipo === "Mensual" ? "Mensual de facturación" : t.tipo === "Derivación" ? "Derivación de Atención al socio" : "Puntual")}${dato("Quién la ve", t.reservada ? "Solo quien la tiene asignada" : "Todo el equipo")}</div>
     ${t.detalle ? `<p class="aviso info">${esc(t.detalle)}</p>` : ""}${t.cierre ? `<p class="suave"><b>${t.estado === "Finalizada" ? "Nota de cierre" : "Motivo"}:</b> ${esc(t.cierre)}</p>` : ""}
     ${pend ? `<div class="aviso">${esc(pend.tipo)} solicitada el ${asFecha(pend.fecha)}${pend.tope_pedido ? ` · pide tope ${taDia(pend.tope_pedido)}` : ""}: esperando la respuesta del jefe o coordinador.<br>${esc(pend.motivo)}</div>` : ""}
     ${d.pasos.length ? `<h3>Avance del proceso</h3><ul class="taPasos">${d.pasos.map((p, n) => `<li class="${n < t.paso ? "hecho" : ""}"><span>${n + 1} · ${esc(p)}</span><span class="et ${n < t.paso ? "ok" : "gris"}">${n < t.paso ? "Hecho" : "Pendiente"}</span></li>`).join("")}</ul>` : ""}
@@ -118,8 +118,8 @@ async function taDetalle(id, volver) {
   on("#taPaso", () => form(sig === d.pasos.length ? "Finalizar: presentada en el portal de la obra social" : "Marcar: " + d.pasos[t.paso].toLowerCase(),
     `<label class="ancha">Nota (opcional)<textarea name="texto" rows="3" maxlength="1000"></textarea></label>`, sig === d.pasos.length ? "Finalizar tarea" : "Marcar como hecho",
     async v => { const r = await api(`/api/tareas/tarea/${id}/avance`, { json: { paso: sig, texto: v.texto } }); r.finalizada ? hecho(`Tarea finalizada: ${r.estrellas} estrella${r.estrellas === 1 ? "" : "s"}.`, true) : hecho("Avance registrado."); }));
-  on("#taFin", () => form("Finalizar tarea", `<label class="ancha">Qué se hizo (opcional)<textarea name="nota" rows="3" maxlength="1000"></textarea></label>`, "Finalizar tarea",
-    async v => { const r = await api(`/api/tareas/tarea/${id}/finalizar`, { json: v }); hecho(`Tarea finalizada: ${r.estrellas} estrella${r.estrellas === 1 ? "" : "s"}.`, true); }));
+  on("#taFin", () => form(t.tipo === "Derivación" ? "Responder y finalizar" : "Finalizar tarea", `<label class="ancha">${t.tipo === "Derivación" ? "Respuesta para Atención al socio (queda registrada en el ticket)" : "Qué se hizo (opcional)"}<textarea name="nota" rows="${t.tipo === "Derivación" ? 5 : 3}" maxlength="1000"></textarea></label>`, "Finalizar tarea",
+    async v => { const r = await api(`/api/tareas/tarea/${id}/finalizar`, { json: v }); hecho(`Tarea finalizada: ${r.estrellas} estrella${r.estrellas === 1 ? "" : "s"}.${r.ticket ? ` La respuesta quedó en el ticket ${r.ticket}.` : ""}`, true); }));
   on("#taNota", () => form("Registrar avance", `<label class="ancha">Avance<textarea name="texto" rows="3" maxlength="1000" required></textarea></label>`, "Guardar",
     async v => { await api(`/api/tareas/tarea/${id}/avance`, { json: v }); hecho("Avance registrado."); }));
   on("#taPro", () => form("Solicitar prórroga", `<label>Nuevo tope<input type="date" name="tope" min="${esc(t.tope)}" required></label><label class="ancha">Motivo<textarea name="motivo" rows="3" maxlength="1000" required></textarea></label>`, "Enviar solicitud",

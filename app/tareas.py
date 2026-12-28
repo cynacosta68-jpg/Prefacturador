@@ -55,7 +55,7 @@ def preparar():
         for col in ("orden_fecha", "orden_por", "areas_extra"):
             if col not in [r[1] for r in c.execute("PRAGMA table_info(ta_miembros)").fetchall()]:
                 c.execute(f"ALTER TABLE ta_miembros ADD COLUMN {col} TEXT")
-        for col, tipo in (("aviso_asig", "INTEGER NOT NULL DEFAULT 1"), ("aviso_venc", "INTEGER NOT NULL DEFAULT 0"), ("prioridad", "INTEGER"), ("urgente", "INTEGER NOT NULL DEFAULT 0")):   # las que ya existían no se avisan como nuevas
+        for col, tipo in (("aviso_asig", "INTEGER NOT NULL DEFAULT 1"), ("aviso_venc", "INTEGER NOT NULL DEFAULT 0"), ("prioridad", "INTEGER"), ("urgente", "INTEGER NOT NULL DEFAULT 0"), ("ticket_id", "INTEGER")):   # las que ya existían no se avisan como nuevas
             if col not in hay:
                 c.execute(f"ALTER TABLE ta_tareas ADD COLUMN {col} {tipo}")
 
@@ -431,7 +431,65 @@ def finalizar(tid, d, u):
         _puede_gestionar(t, u)
         if t["tipo"] == "Mensual":
             raise ValueError("Esta tarea se finaliza al marcar la presentación en el portal de la obra social, después de los pasos anteriores.")
-        return _finalizar(c, t, u, _txt(d.get("nota"), 1000))
+        nota = _txt(d.get("nota"), 1000)
+        if t["tipo"] == DERIVACION and len(nota) < 5:
+            raise ValueError("Escribí la respuesta para Atención al socio: queda registrada en el ticket.")
+        r = _finalizar(c, t, u, nota)
+        if t["tipo"] == DERIVACION:      # la respuesta viaja al ticket (lo hace quien llama, fuera de esta transacción)
+            r.update(ticket_id=t["ticket_id"], respuesta=nota, persona=_nombres().get(t["asignado"], t["asignado"]))
+        return r
+
+
+# ───────────── derivaciones de Atención al socio ─────────────
+DERIVACION = "Derivación"
+
+
+def _usuario_de(persona, area):
+    """Usuario del equipo de tareas que corresponde a una persona de un área (los nombres no siempre están escritos igual)."""
+    clave = _clave(persona)
+    ms = [m for m in db.q("SELECT m.usuario, m.persona, m.area FROM ta_miembros m JOIN usuarios u ON u.usuario=m.usuario WHERE u.activo=1") if _clave(m["persona"]) == clave]
+    return (next((m for m in ms if m["area"] == area), None) or (ms[0] if ms else None) or {}).get("usuario")
+
+
+def por_derivacion(ticket, area, persona, por, avisado):
+    """Un ticket derivado a una persona es una tarea suya: reservada, así el resto del equipo ve que tiene una tarea pero no cuál.
+    Devuelve el número de la tarea, o None si la persona no tiene usuario en el equipo de tareas."""
+    nuevo = _usuario_de(persona, area) if persona else None
+    fer, tope, n = atencion.feriados(), date.today(), 0
+    while n < atencion.PLAZO_MAX // atencion.DIA:      # mismo plazo que el ticket, en días hábiles
+        tope += timedelta(days=1)
+        n += _habil(tope, fer)
+    with db.tx() as c:
+        for t in c.execute(f"SELECT * FROM ta_tareas WHERE ticket_id=? AND estado IN ({','.join('?' * len(ABIERTAS))})", (ticket["id"], *ABIERTAS)).fetchall():
+            if t["asignado"] == nuevo:
+                return t["numero"]          # ya la tiene: no se duplica
+            c.execute("UPDATE ta_tareas SET estado='Anulada', finalizada=?, cierre=? WHERE id=?", (_ahora(), "El ticket se derivó a otra persona", t["id"]))
+            c.execute("UPDATE ta_solicitudes SET estado='Sin efecto', resuelta=?, respuesta='El ticket se derivó a otra persona' WHERE tarea_id=? AND estado='Pendiente'", (_ahora(), t["id"]))
+            _evento(c, t["id"], por, "Anulada", "Atención al socio derivó el ticket a otra persona")
+        if not nuevo:
+            return None
+        rot = "el reclamo" if ticket["tipo"] == "Reclamo" else "la consulta"
+        det = " · ".join(x for x in (ticket.get("categoria"), ticket.get("os"), ticket.get("descripcion")) if x)
+        tid, num = _alta(c, f"Responder {rot} {ticket['numero']} · {ticket.get('profesional') or ticket.get('cuenta')}"[:160], det[:2000], nuevo, por, tope.isoformat(), DERIVACION, reservada=1)
+        c.execute("UPDATE ta_tareas SET ticket_id=?, aviso_asig=? WHERE id=?", (ticket["id"], 1 if avisado else 0, tid))     # si ya recibió el mail de la derivación no se le manda otro
+        _evento(c, tid, por, "Asignada", f"Derivación de Atención al socio · tope {_dma(tope)} · se finaliza al responder el ticket")
+    return num
+
+
+def ticket_respondido(ticket_id):
+    """La persona derivada respondió desde el mail: su tarea queda finalizada."""
+    with db.tx() as c:
+        for t in c.execute(f"SELECT * FROM ta_tareas WHERE ticket_id=? AND estado IN ({','.join('?' * len(ABIERTAS))})", (ticket_id, *ABIERTAS)).fetchall():
+            _finalizar(c, dict(t), {"usuario": t["asignado"]}, "Respondió el ticket desde el mail")
+
+
+def ticket_cerrado(ticket_id, por):
+    """Atención al socio cerró el ticket sin esperar la respuesta: la tarea ya no tiene objeto y no puntúa."""
+    with db.tx() as c:
+        for t in c.execute(f"SELECT * FROM ta_tareas WHERE ticket_id=? AND estado IN ({','.join('?' * len(ABIERTAS))})", (ticket_id, *ABIERTAS)).fetchall():
+            c.execute("UPDATE ta_tareas SET estado='Anulada', finalizada=?, cierre=? WHERE id=?", (_ahora(), "Atención al socio cerró el ticket", t["id"]))
+            c.execute("UPDATE ta_solicitudes SET estado='Sin efecto', resuelta=?, respuesta='El ticket se cerró' WHERE tarea_id=? AND estado='Pendiente'", (_ahora(), t["id"]))
+            _evento(c, t["id"], por, "Anulada", "Atención al socio cerró el ticket antes de la respuesta")
 
 
 def solicitar(tid, d, u):
@@ -464,7 +522,7 @@ def _reasignar(c, t, nuevo, tope, u, motivo):
     c.execute("UPDATE ta_tareas SET estado='Reasignada', finalizada=?, cierre=? WHERE id=?", (_ahora(), motivo, t["id"]))
     _evento(c, t["id"], u["usuario"], "Reasignada", f"Pasa a {nom.get(nuevo, nuevo)}" + (f" · {motivo}" if motivo else ""))
     nid, num = _alta(c, t["titulo"], t["detalle"], nuevo, u["usuario"], tope, t["tipo"], fin_id=t["fin_id"], os=t["os"], periodo=t["periodo"], origen=t["id"], tope_original=t["tope_original"], reservada=t["reservada"])
-    c.execute("UPDATE ta_tareas SET paso=?, urgente=? WHERE id=?", (t["paso"], t["urgente"], nid))
+    c.execute("UPDATE ta_tareas SET paso=?, urgente=?, ticket_id=? WHERE id=?", (t["paso"], t["urgente"], t.get("ticket_id"), nid))
     c.execute("UPDATE ta_generadas SET tarea_id=? WHERE tarea_id=?", (nid, t["id"]))
     _evento(c, nid, u["usuario"], "Asignada por reasignación", f"Venía de {nom.get(t['asignado'], t['asignado'])} ({t['numero']}) · tope {_dma(tope)}")
     return nid, num
